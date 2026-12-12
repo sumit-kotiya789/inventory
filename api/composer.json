@@ -1,0 +1,16 @@
+{
+    "name": "boxstock/api",
+    "description": "Box Stock inventory API (plain PHP + MySQL)",
+    "type": "project",
+    "license": "proprietary",
+    "require": {
+        "php": ">=8.1",
+        "ext-pdo": "*",
+        "ext-fileinfo": "*",
+        "firebase/php-jwt": "^6.10"
+    },
+    "config": {
+        "optimize-autoloader": true,
+        "sort-packages": true
+    }
+}

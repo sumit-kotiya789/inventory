@@ -1,0 +1,24 @@
+# API
+api/vendor/
+api/.env
+api/uploads/items/*
+!api/uploads/items/.htaccess
+
+# App
+app/node_modules/
+app/.expo/
+app/dist/
+app/android/
+app/ios/
+app/.env
+*.apk
+*.aab
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Server deploy bundles: contain the production JWT secret and owner PIN hash
+deploy/

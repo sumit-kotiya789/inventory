@@ -1,0 +1,22 @@
+# Apache: route everything under /api to index.php.
+# Only generated photo files are served directly; .env, src/, vendor/, schema.sql etc. are never reachable.
+
+Options -Indexes -MultiViews
+DirectoryIndex index.php
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Pass the Authorization header to PHP (some Apache/FastCGI setups drop it)
+    RewriteCond %{HTTP:Authorization} .
+    RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+    RewriteRule ^index\.php$ - [L]
+    RewriteRule ^uploads/items/[a-f0-9]{32}(_t)?\.jpg$ - [L]
+    RewriteRule ^ index.php [L,QSA]
+</IfModule>
+
+# Defence in depth in case mod_rewrite is off
+<FilesMatch "^\.|\.(sql|md|lock|json|sh|example)$|^seed\.php$">
+    Require all denied
+</FilesMatch>

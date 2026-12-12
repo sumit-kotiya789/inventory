@@ -1,0 +1,21 @@
+# Uploaded photos only. Nothing in this folder may ever run as code.
+Options -Indexes -ExecCGI
+RemoveHandler .php .phtml .phar .php3 .php4 .php5 .php7 .php8 .pht .cgi .pl .py .sh
+RemoveType .php .phtml .phar
+<IfModule mod_php.c>
+    php_flag engine off
+</IfModule>
+<IfModule mod_php7.c>
+    php_flag engine off
+</IfModule>
+
+# Allow-list: only the API's own generated file names (32 hex chars, .jpg)
+Require all denied
+<FilesMatch "^[a-f0-9]{32}(_t)?\.jpg$">
+    Require all granted
+    ForceType image/jpeg
+    <IfModule mod_headers.c>
+        Header set X-Content-Type-Options "nosniff"
+        Header set Cache-Control "public, max-age=31536000, immutable"
+    </IfModule>
+</FilesMatch>
