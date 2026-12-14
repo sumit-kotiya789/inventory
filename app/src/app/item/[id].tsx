@@ -3,16 +3,17 @@ import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
+import { Alert, FlatList, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
 import { MoveRow } from '../../components/MoveRow';
-import { Badge, Banner, Btn, Card, Chip, Empty, Field, fmt, IconBtn, type IconName, Loading, Orb, PhotoZoom, Rise, Screen, Sheet, SuccessBurst, Thumb, Txt, Wrap } from '../../components/ui';
-import { api, ApiError, type Item, type Movement, type Page, type Reason } from '../../lib/api';
+import { Badge, Banner, Btn, BusyVeil, Card, Chip, Empty, Field, fmt, Icon, IconBtn, type IconName, Loading, Orb, PhotoZoom, Rise, Screen, Sheet, SuccessBurst, Thumb, Txt, Wrap } from '../../components/ui';
+import { api, ApiError, isOffline, type Item, type Movement, type Page, type Photo, type Reason } from '../../lib/api';
 import { useRole, useSession } from '../../lib/auth';
-import { round3, useItem, useMeta } from '../../lib/data';
+import { putItem, round3, useCategoryPaths, useItem, useMeta } from '../../lib/data';
 import { errorText, useT } from '../../lib/i18n';
 import { goBack } from '../../lib/nav';
-import { recordMove, useQueue } from '../../lib/sync';
+import { MAX_PHOTOS, pickPhotos } from '../../lib/photos';
+import { recordMove, saveItem, useQueue } from '../../lib/sync';
 import { swatch, useColors } from '../../lib/theme';
 
 type Mode = 'in' | 'out' | 'count';
@@ -28,6 +29,8 @@ export default function ItemDetail() {
   const manager = useRole('manager');
   const me = useSession((s) => s.user);
   const [mode, setMode] = useState<Mode | null>(null);
+  const [photosOpen, setPhotosOpen] = useState(false);
+  const paths = useCategoryPaths();
   const [burst, setBurst] = useState({ k: 0, color: c.okBg, label: '' });
   const meta = useMeta().data;
 
@@ -45,11 +48,13 @@ export default function ItemDetail() {
   if (!item) return isLoading ? <Loading /> : <Screen title="" back={goBack}><Empty text={t('noMatch')} /></Screen>;
 
   const details = [
+    { list: 'category', label: t('category'), value: paths.get(item.category_id ?? 0) },
     { list: 'kinds', label: t('kind'), value: item.kind },
     { list: 'types', label: t('type'), value: item.type },
     { list: 'colors', label: t('color'), value: item.color },
     { list: 'sizes', label: t('size'), value: item.size },
     ...(meta?.fields ?? []).map((f) => ({ list: `field:${f.id}`, label: f.name, value: item.extra?.[f.id] })),
+    { list: 'capacity', label: t('capacity'), value: item.capacity_ml },
   ].filter((d): d is { list: string; label: string; value: string } => !!d.value);
   const unit = t(`u_${item.unit}`);
   const done = (label: string, color: string) => {
@@ -65,8 +70,9 @@ export default function ItemDetail() {
     >
       <ScrollView contentContainerStyle={{ padding: 20, gap: 16, paddingBottom: 40 }}>
         <Rise>
-          <Card style={{ padding: 6 }}>
-            {item.photo_url ? <PhotoZoom uri={item.photo_url} radius={18} /> : <Thumb uri={null} size="100%" radius={18} />}
+          <Card style={{ padding: 6, gap: 6 }}>
+            <Gallery photos={item.photos ?? (item.photo_url ? [{ id: 0, url: item.photo_url, thumb_url: item.thumb_url ?? item.photo_url, is_primary: true }] : [])} />
+            {manager && !item.pending && <Btn label={t('managePhotos')} icon="image-multiple-outline" kind="soft" onPress={() => setPhotosOpen(true)} />}
           </Card>
         </Rise>
 
@@ -116,13 +122,13 @@ export default function ItemDetail() {
                 const logo = meta?.logos?.[d.list]?.[d.value];
                 const dot = d.list === 'colors' ? swatch(d.value) : undefined;
                 return (
-                  <View key={d.list} style={st.cell}>
+                  <View key={d.list} style={[st.cell, d.list === 'category' && { width: '100%' }]}>
                     <Txt v="small" c="muted">
                       {d.label}
                     </Txt>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                       {logo ? <Image source={logo} style={st.logo} contentFit="cover" /> : dot ? <View style={[st.dot, { backgroundColor: dot, borderColor: c.line }]} /> : null}
-                      <Txt v="strong" numberOfLines={1} style={{ flexShrink: 1 }}>
+                      <Txt v="strong" numberOfLines={d.list === 'category' ? 2 : 1} style={{ flexShrink: 1 }}>
                         {d.value}
                       </Txt>
                     </View>
@@ -147,6 +153,7 @@ export default function ItemDetail() {
       </ScrollView>
 
       {mode && <MoveSheet item={item} mode={mode} onClose={() => setMode(null)} onDone={done} />}
+      {photosOpen && <PhotosSheet item={item} onClose={() => setPhotosOpen(false)} />}
       <SuccessBurst k={burst.k} color={burst.color} label={burst.label} />
     </Screen>
   );
@@ -261,7 +268,134 @@ function MoveSheet({ item, mode, onClose, onDone }: { item: Item; mode: Mode; on
         disabled={!canSave}
         onPress={save}
       />
+      <BusyVeil visible={busy} label={t('saving')} />
     </Sheet>
+  );
+}
+
+/** Swipe through the photos, main one first. Tap one to see it full screen. */
+function Gallery({ photos }: { photos: Photo[] }) {
+  const c = useColors();
+  const [w, setW] = useState(0);
+  const [at, setAt] = useState(0);
+  if (!photos.length) return <Thumb uri={null} size="100%" radius={18} />;
+  return (
+    <View onLayout={(e) => setW(e.nativeEvent.layout.width)} style={{ aspectRatio: 1 }}>
+      {w > 0 && (
+        <FlatList
+          data={photos}
+          horizontal
+          pagingEnabled
+          showsHorizontalScrollIndicator={false}
+          keyExtractor={(p) => p.url}
+          onScroll={(e) => setAt(Math.round(e.nativeEvent.contentOffset.x / w))}
+          scrollEventThrottle={32}
+          renderItem={({ item: p }) => (
+            <View style={{ width: w }}>
+              <PhotoZoom uri={p.url} radius={18} />
+            </View>
+          )}
+        />
+      )}
+      {photos.length > 1 && (
+        <View style={st.dots} pointerEvents="none">
+          {photos.map((p, i) => (
+            <View key={p.url} style={[st.pdot, { backgroundColor: i === at ? c.accent : c.line }]} />
+          ))}
+        </View>
+      )}
+    </View>
+  );
+}
+
+/** Manager: add photos (queued, so it works offline); choose the main one, move or delete (these need internet). */
+function PhotosSheet({ item, onClose }: { item: Item; onClose: () => void }) {
+  const t = useT();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const photos = item.photos ?? [];
+  const live = photos.filter((p) => !p.pending); // main first; pending local photos come after
+  const path = `/items/${item.id}/photos`;
+
+  async function run(request: () => Promise<Item>) {
+    setBusy(true);
+    setError('');
+    try {
+      putItem(await request());
+    } catch (e) {
+      setError(isOffline(e) ? t('needOnline') : errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const move = (i: number, dir: -1 | 1) => {
+    const ids = live.map((p) => p.id);
+    [ids[i], ids[i + dir]] = [ids[i + dir], ids[i]];
+    void run(() => api<Item>(path, { method: 'PUT', body: { order: ids } }));
+  };
+  const remove = (p: Photo) =>
+    Alert.alert(t('deletePhoto'), t('deletePhotoConfirm'), [
+      { text: t('cancel'), style: 'cancel' },
+      { text: t('deletePhoto'), style: 'destructive', onPress: () => void run(() => api<Item>(`${path}/${p.id}`, { method: 'DELETE' })) },
+    ]);
+  async function add(source: 'camera' | 'gallery') {
+    setError('');
+    try {
+      const uris = await pickPhotos(source, MAX_PHOTOS - photos.length);
+      if (!uris.length) return;
+      setBusy(true);
+      await saveItem(item.id, {}, uris);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Sheet visible onClose={onClose} title={`${t('photos')} · ${item.name}`}>
+      <Txt c="muted">{t('photosCount', { n: photos.length })}</Txt>
+      {photos.map((p, i) => (
+        <View key={p.url} style={st.photoRow}>
+          <Thumb uri={p.thumb_url} size={56} radius={14} />
+          <View style={{ flex: 1, alignItems: 'flex-start' }}>
+            {p.is_primary ? <Badge label={t('mainPhoto')} kind="ok" /> : p.pending ? <Badge label={t('pendingTag')} kind="soft" /> : null}
+          </View>
+          {!p.pending && !p.is_primary && (
+            <>
+              <SmallBtn icon="star-outline" label={t('makeMain')} disabled={busy} onPress={() => void run(() => api<Item>(path, { method: 'PUT', body: { primary_id: p.id } }))} />
+              <SmallBtn icon="chevron-up" label={t('moveEarlier')} disabled={busy || i <= 1} onPress={() => move(i, -1)} />
+              <SmallBtn icon="chevron-down" label={t('moveLater')} disabled={busy || i === live.length - 1} onPress={() => move(i, 1)} />
+            </>
+          )}
+          {!p.pending && <SmallBtn icon="trash-can-outline" label={t('deletePhoto')} danger disabled={busy} onPress={() => remove(p)} />}
+        </View>
+      ))}
+      {photos.length < MAX_PHOTOS && (
+        <View style={{ flexDirection: 'row', gap: 10 }}>
+          <Btn label={t('camera')} icon="camera-outline" kind="soft" style={{ flex: 1 }} onPress={() => void add('camera')} />
+          <Btn label={t('gallery')} icon="image-outline" kind="soft" style={{ flex: 1 }} onPress={() => void add('gallery')} />
+        </View>
+      )}
+      {!!error && <Banner icon="alert-circle-outline" text={error} />}
+      <BusyVeil visible={busy} label={t('pleaseWait')} />
+    </Sheet>
+  );
+}
+
+function SmallBtn({ icon, label, onPress, disabled, danger }: { icon: IconName; label: string; onPress: () => void; disabled?: boolean; danger?: boolean }) {
+  const c = useColors();
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      hitSlop={4}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      style={({ pressed }) => [st.smallBtn, { backgroundColor: c.surface, opacity: disabled ? 0.35 : 1 }, pressed && { transform: [{ scale: 0.92 }] }]}
+    >
+      <Icon name={icon} size={20} color={danger ? c.danger : c.accent} />
+    </Pressable>
   );
 }
 
@@ -293,4 +427,8 @@ const st = StyleSheet.create({
   dot: { width: 16, height: 16, borderRadius: 8, borderWidth: 1 },
   stepper: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   qtyInput: { textAlign: 'center', fontSize: 30, minHeight: 68, paddingVertical: 0 },
+  dots: { position: 'absolute', bottom: 12, left: 0, right: 0, flexDirection: 'row', justifyContent: 'center', gap: 6 },
+  pdot: { width: 7, height: 7, borderRadius: 4 },
+  photoRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  smallBtn: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
 });

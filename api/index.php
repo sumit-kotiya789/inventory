@@ -20,6 +20,7 @@ require __DIR__ . '/vendor/autoload.php';
 require __DIR__ . '/src/lib.php';
 require __DIR__ . '/src/auth.php';
 require __DIR__ . '/src/items.php';
+require __DIR__ . '/src/categories.php';
 require __DIR__ . '/src/stock.php';
 require __DIR__ . '/src/reports.php';
 
@@ -67,6 +68,9 @@ const ROUTES = [
     ['PUT', '#^/items/(\d+)$#', 'items_update'],
     ['DELETE', '#^/items/(\d+)$#', 'items_delete'],
     ['POST', '#^/items/(\d+)/photo$#', 'items_photo'],
+    ['POST', '#^/items/(\d+)/photos$#', 'photos_add'],
+    ['PUT', '#^/items/(\d+)/photos$#', 'photos_update'],
+    ['DELETE', '#^/items/(\d+)/photos/(\d+)$#', 'photos_delete'],
     ['POST', '#^/stock/move$#', 'stock_move'],
     ['POST', '#^/stock/sync$#', 'stock_sync'],
     ['GET', '#^/stock/history$#', 'stock_history'],
@@ -76,6 +80,10 @@ const ROUTES = [
     ['POST', '#^/users$#', 'users_create'],
     ['PUT', '#^/users/(\d+)$#', 'users_update'],
     ['DELETE', '#^/users/(\d+)$#', 'users_delete'],
+    ['GET', '#^/categories$#', 'categories_list'],
+    ['POST', '#^/categories$#', 'categories_create'],
+    ['PUT', '#^/categories/(\d+)$#', 'categories_update'],
+    ['DELETE', '#^/categories/(\d+)$#', 'categories_delete'],
     ['GET', '#^/meta$#', 'meta_get'],
     ['PUT', '#^/meta$#', 'meta_update'],
     ['POST', '#^/meta/rename$#', 'meta_rename'],

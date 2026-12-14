@@ -2,33 +2,45 @@
 // Items: list, get, create, update, deactivate, photo upload.
 declare(strict_types=1);
 
-const UNITS = ['pcs', 'kg', 'g', 'ltr'];
+const UNITS = ['pcs', 'kg', 'g', 'ltr', 'ml', 'bundle'];
 const PHOTO_MAX_BYTES = 2 * 1024 * 1024;
 const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+const PHOTO_MAX_COUNT = 7;
 const UPLOAD_DIR = 'uploads/items';
 
 /** "Low" means a minimum is set and stock is at or below it. */
 const LOW_SQL = '(i.min_qty > 0 AND i.qty <= i.min_qty)';
 
-function item_out(array $r, array $user): array
+/** $photos: this item's item_photos rows (primary first); loaded when not given. */
+function item_out(array $r, array $user, ?array $photos = null): array
 {
+    $photos ??= photos_by_item([(int)$r['id']])[(int)$r['id']];
+    $primary = $photos[0] ?? null;
     $qty = num($r['qty']);
     $min = num($r['min_qty']);
     $out = [
         'id' => (int)$r['id'],
         'name' => $r['name'],
+        'category_id' => $r['category_id'] === null ? null : (int)$r['category_id'],
         'kind' => $r['kind'],
         'type' => $r['type'],
         'color' => $r['color'],
         'size' => $r['size'],
+        'capacity_ml' => $r['capacity_ml'],
         'extra' => extra_out($r['extra'] ?? null),
         'sku' => $r['sku'],
         'unit' => $r['unit'],
         'qty' => $qty,
         'min_qty' => $min,
         'low' => $min > 0 && $qty <= $min,
-        'photo_url' => public_url($r['photo']),
-        'thumb_url' => public_url($r['thumb']),
+        'photo_url' => public_url($primary['file_path'] ?? null), // the primary photo, as before multi-photo
+        'thumb_url' => public_url($primary['thumb_path'] ?? null),
+        'photos' => array_map(fn($p) => [
+            'id' => (int)$p['id'],
+            'url' => public_url($p['file_path']),
+            'thumb_url' => public_url($p['thumb_path']),
+            'is_primary' => (bool)(int)$p['is_primary'],
+        ], $photos),
         'active' => (bool)(int)$r['active'],
         'created_at' => iso($r['created_at']),
         'updated_at' => iso($r['updated_at']),
@@ -38,6 +50,26 @@ function item_out(array $r, array $user): array
         $out['cost'] = $r['cost'] === null ? null : (float)$r['cost'];
     }
     return $out;
+}
+
+/** item_photos rows by item id: primary first, then in the order the manager set. */
+function photos_by_item(array $ids): array
+{
+    $out = array_fill_keys($ids, []);
+    if ($ids) {
+        $in = implode(',', array_fill(0, count($ids), '?'));
+        foreach (q("SELECT * FROM item_photos WHERE item_id IN ($in) ORDER BY is_primary DESC, sort_order, id", array_values($ids))->fetchAll() as $p) {
+            $out[(int)$p['item_id']][] = $p;
+        }
+    }
+    return $out;
+}
+
+/** item_out for many rows, with their photos loaded in one query. */
+function items_out(array $rows, array $user): array
+{
+    $photos = photos_by_item(array_map(fn($r) => (int)$r['id'], $rows));
+    return array_map(fn($r) => item_out($r, $user, $photos[(int)$r['id']]), $rows);
 }
 
 /** Values of the owner's own categories, {fieldId: value}. Always a JSON object, even when empty. */
@@ -111,7 +143,7 @@ function items_list(): never
     $rows = q("SELECT i.* FROM items i $sqlWhere ORDER BY i.name, i.id LIMIT $per OFFSET " . (($page - 1) * $per), $params)->fetchAll();
 
     respond([
-        'items' => array_map(fn($r) => item_out($r, $user), $rows),
+        'items' => items_out($rows, $user),
         'page' => $page,
         'per_page' => $per,
         'total' => $total,
@@ -137,17 +169,29 @@ function item_fields(array $d, bool $partial): array
     $f = [];
     $has = fn(string $k) => !$partial || array_key_exists($k, $d);
     if ($has('name')) $f['name'] = v_str($d, 'name', 120, true);
+    if ($has('category_id')) $f['category_id'] = v_category($d);
     if ($has('kind')) $f['kind'] = v_str($d, 'kind', 40); // free text; the suggestion list is managed in settings ("kinds")
     if ($has('type')) $f['type'] = v_str($d, 'type', 40);
     if ($has('color')) $f['color'] = v_str($d, 'color', 30);
     if ($has('size')) $f['size'] = v_str($d, 'size', 30);
+    if ($has('capacity_ml')) $f['capacity_ml'] = v_capacity($d);
     if ($has('extra')) $f['extra'] = v_extra($d); // replaces all custom category values
     if ($has('sku')) $f['sku'] = v_str($d, 'sku', 60);
-    if ($has('unit')) $f['unit'] = v_enum($d, 'unit', UNITS, 'pcs');
+    if ($has('unit')) $f['unit'] = v_enum($d, 'unit', UNITS, $partial ? 'pcs' : null); // create: null = the category's default
     if ($has('min_qty')) $f['min_qty'] = v_num($d, 'min_qty', 0, 1e9) ?? 0;
     if ($has('cost')) $f['cost'] = v_num($d, 'cost', 0, 1e8);
     if ($partial && array_key_exists('active', $d)) $f['active'] = v_bool($d, 'active') ? 1 : 0;
     return $f;
+}
+
+/** Capacity in ml (containers): a whole number, or a range like 500-750. */
+function v_capacity(array $d): ?string
+{
+    $v = v_str($d, 'capacity_ml', 15);
+    if ($v !== null && !preg_match('/^\d{1,6}(-\d{1,6})?$/', $v)) {
+        throw invalid('capacity_ml', 'Capacity must be in ml, like 250 or 500-750');
+    }
+    return $v;
 }
 
 function items_create(): never
@@ -155,6 +199,7 @@ function items_create(): never
     $user = require_role('manager');
     $d = body();
     $f = item_fields($d, false);
+    $f['unit'] ??= $f['category_id'] !== null ? find_category($f['category_id'])['default_unit'] : 'pcs'; // the item can override it
     $uuid = isset($d['client_uuid']) ? v_uuid($d['client_uuid']) : null;
     $opening = v_num($d, 'opening_qty', 0, 1e9) ?? 0;
     if ($f['unit'] === 'pcs' && floor($opening) != $opening) {
@@ -196,10 +241,12 @@ function items_create(): never
 function items_update(string $id): never
 {
     $user = require_role('manager');
-    if (!find_item((int)$id)) {
-        throw new ApiError(404, 'not_found', 'Item not found');
+    $item = find_item((int)$id) ?? throw new ApiError(404, 'not_found', 'Item not found');
+    $d = body();
+    if (is_scalar($d['category_id'] ?? null) && (string)$d['category_id'] === (string)$item['category_id']) {
+        unset($d['category_id']); // unchanged: saving other fields must work even if its category was deactivated since
     }
-    $f = item_fields(body(), true);
+    $f = item_fields($d, true);
     if (!$f) {
         throw new ApiError(422, 'validation_error', 'Nothing to update');
     }
@@ -293,24 +340,146 @@ function new_upload_name(): string
     return UPLOAD_DIR . '/' . bin2hex(random_bytes(16));
 }
 
+/** Re-encode the uploaded "photo" to fresh JPEGs (1000 px + 300 px thumb): strips metadata and anything hidden in the original. */
+function save_photo_files(): array
+{
+    $src = uploaded_image();
+    $name = new_upload_name();
+    $files = ["$name.jpg", "{$name}_t.jpg"];
+    if (!imagejpeg(resize_image($src, 1000), API_ROOT . "/$files[0]", 82) || !imagejpeg(resize_image($src, 300), API_ROOT . "/$files[1]", 78)) {
+        throw new RuntimeException('Could not save photo');
+    }
+    return $files;
+}
+
+/** Run $fn in a transaction that holds the item's row lock, so photo changes to one item happen one at a time. */
+function with_item_lock(int $itemId, callable $fn): mixed
+{
+    $pdo = db();
+    $pdo->beginTransaction();
+    try {
+        if (!q('SELECT id FROM items WHERE id = ? FOR UPDATE', [$itemId])->fetch()) {
+            throw new ApiError(404, 'not_found', 'Item not found');
+        }
+        $r = $fn();
+        $pdo->commit();
+        return $r;
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        throw $e;
+    }
+}
+
+/** POST /items/{id}/photo: the single-photo upload of app v1.0.5. Replaces the primary photo, or adds the first one. */
 function items_photo(string $id): never
 {
     $user = require_role('manager');
-    $item = find_item((int)$id) ?? throw new ApiError(404, 'not_found', 'Item not found');
-    $src = uploaded_image();
-
-    // Re-encode everything to fresh JPEGs: strips metadata and anything hidden in the original.
-    $name = new_upload_name();
-    $photo = "$name.jpg";
-    $thumb = "{$name}_t.jpg";
-    $big = resize_image($src, 1000);
-    $small = resize_image($src, 300);
-    if (!imagejpeg($big, API_ROOT . "/$photo", 82) || !imagejpeg($small, API_ROOT . "/$thumb", 78)) {
-        throw new RuntimeException('Could not save photo');
+    $itemId = (int)$id;
+    find_item($itemId) ?? throw new ApiError(404, 'not_found', 'Item not found');
+    [$file, $thumb] = save_photo_files();
+    $old = with_item_lock($itemId, function () use ($itemId, $file, $thumb) {
+        $old = q('SELECT * FROM item_photos WHERE item_id = ? AND is_primary = 1', [$itemId])->fetch();
+        if ($old) {
+            q('UPDATE item_photos SET file_path = ?, thumb_path = ? WHERE id = ?', [$file, $thumb, $old['id']]);
+        } else {
+            q('INSERT INTO item_photos (item_id, file_path, thumb_path, is_primary) VALUES (?, ?, ?, 1)', [$itemId, $file, $thumb]);
+        }
+        return $old;
+    });
+    if ($old) {
+        delete_upload($old['file_path']);
+        delete_upload($old['thumb_path']);
     }
+    respond(item_out(find_item($itemId), $user));
+}
 
-    q('UPDATE items SET photo = ?, thumb = ? WHERE id = ?', [$photo, $thumb, $item['id']]);
-    delete_upload($item['photo']);
-    delete_upload($item['thumb']);
-    respond(item_out(find_item((int)$id), $user));
+/** POST /items/{id}/photos (multipart: photo, client_uuid?): add one photo, at most PHOTO_MAX_COUNT. The first one becomes primary. */
+function photos_add(string $id): never
+{
+    $user = require_role('manager');
+    $itemId = (int)$id;
+    find_item($itemId) ?? throw new ApiError(404, 'not_found', 'Item not found');
+    // Offline clients retry: the same client_uuid is answered with the photo saved the first time.
+    $uuid = ($_POST['client_uuid'] ?? '') !== '' ? v_uuid($_POST['client_uuid']) : null;
+    $saved = fn() => $uuid !== null && q('SELECT 1 FROM item_photos WHERE client_uuid = ?', [$uuid])->fetchColumn();
+    if ($saved()) {
+        respond(item_out(find_item($itemId), $user) + ['duplicate' => true]);
+    }
+    [$file, $thumb] = save_photo_files();
+    try {
+        with_item_lock($itemId, function () use ($itemId, $uuid, $file, $thumb) {
+            $n = q('SELECT COUNT(*) AS n, COALESCE(MAX(sort_order), -1) AS last FROM item_photos WHERE item_id = ?', [$itemId])->fetch();
+            if ((int)$n['n'] >= PHOTO_MAX_COUNT) {
+                throw new ApiError(409, 'photo_limit', 'An item can have at most ' . PHOTO_MAX_COUNT . ' photos');
+            }
+            q(
+                'INSERT INTO item_photos (item_id, client_uuid, file_path, thumb_path, sort_order, is_primary) VALUES (?, ?, ?, ?, ?, ?)',
+                [$itemId, $uuid, $file, $thumb, (int)$n['last'] + 1, (int)$n['n'] === 0 ? 1 : 0]
+            );
+        });
+    } catch (Throwable $e) {
+        delete_upload($file);
+        delete_upload($thumb);
+        if ($e instanceof PDOException && is_duplicate_key($e) && $saved()) {
+            respond(item_out(find_item($itemId), $user) + ['duplicate' => true]);
+        }
+        throw $e;
+    }
+    respond(item_out(find_item($itemId), $user), 201);
+}
+
+/** PUT /items/{id}/photos {order?: [photo ids, all of them], primary_id?}: reorder, choose the primary photo, or both. */
+function photos_update(string $id): never
+{
+    $user = require_role('manager');
+    $itemId = (int)$id;
+    $d = body();
+    if (!isset($d['order']) && !isset($d['primary_id'])) {
+        throw new ApiError(422, 'validation_error', 'Send order or primary_id');
+    }
+    with_item_lock($itemId, function () use ($itemId, $d) {
+        $ids = array_map('intval', q('SELECT id FROM item_photos WHERE item_id = ?', [$itemId])->fetchAll(PDO::FETCH_COLUMN));
+        if (isset($d['order'])) {
+            $order = is_array($d['order']) && array_is_list($d['order']) ? array_map(fn($v) => filter_var($v, FILTER_VALIDATE_INT), $d['order']) : [];
+            [$a, $b] = [$order, $ids];
+            sort($a);
+            sort($b);
+            if ($a !== $b) {
+                throw invalid('order', 'order must list every photo of this item once');
+            }
+            foreach ($order as $i => $pid) {
+                q('UPDATE item_photos SET sort_order = ? WHERE id = ?', [$i, $pid]);
+            }
+        }
+        if (isset($d['primary_id'])) {
+            $pid = filter_var($d['primary_id'], FILTER_VALIDATE_INT);
+            if (!in_array($pid, $ids, true)) {
+                throw new ApiError(404, 'not_found', 'Photo not found', ['field' => 'primary_id']);
+            }
+            q('UPDATE item_photos SET is_primary = 0 WHERE item_id = ?', [$itemId]); // two steps: the unique key allows one primary at a time
+            q('UPDATE item_photos SET is_primary = 1 WHERE id = ?', [$pid]);
+        }
+    });
+    respond(item_out(find_item($itemId), $user));
+}
+
+/** DELETE /items/{id}/photos/{photoId}. Deleting the primary makes the next photo in order the primary. */
+function photos_delete(string $id, string $photoId): never
+{
+    $user = require_role('manager');
+    $itemId = (int)$id;
+    $p = with_item_lock($itemId, function () use ($itemId, $photoId) {
+        $p = q('SELECT * FROM item_photos WHERE id = ? AND item_id = ?', [(int)$photoId, $itemId])->fetch();
+        if (!$p) {
+            throw new ApiError(404, 'not_found', 'Photo not found');
+        }
+        q('DELETE FROM item_photos WHERE id = ?', [$p['id']]);
+        if ((int)$p['is_primary']) {
+            q('UPDATE item_photos SET is_primary = 1 WHERE item_id = ? ORDER BY sort_order, id LIMIT 1', [$itemId]);
+        }
+        return $p;
+    });
+    delete_upload($p['file_path']);
+    delete_upload($p['thumb_path']);
+    respond(item_out(find_item($itemId), $user));
 }

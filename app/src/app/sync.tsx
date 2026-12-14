@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { View } from 'react-native';
 
 import { MoveRow } from '../components/MoveRow';
-import { Badge, Banner, Btn, Card, Empty, Screen, Txt } from '../components/ui';
+import { Badge, Banner, Btn, BusyVeil, Card, Empty, Screen, Txt } from '../components/ui';
 import { useSession } from '../lib/auth';
 import { errorText, useT } from '../lib/i18n';
 import { goBack } from '../lib/nav';
@@ -66,6 +66,7 @@ export default function SyncScreen() {
           </Card>
         );
       })}
+      <BusyVeil visible={busy} label={t('pleaseWait')} />
     </Screen>
   );
 }

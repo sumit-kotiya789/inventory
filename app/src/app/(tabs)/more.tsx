@@ -3,7 +3,7 @@ import { useRouter } from 'expo-router';
 import { useState, type ReactNode } from 'react';
 import { Alert, Pressable, StyleSheet, View } from 'react-native';
 
-import { Avatar, Badge, Banner, Btn, Card, Field, Icon, Rise, Screen, Segmented, Sheet, Txt, type IconName } from '../../components/ui';
+import { Avatar, Badge, Banner, Btn, BusyVeil, Card, Field, Icon, Rise, Screen, Segmented, Sheet, Txt, type IconName } from '../../components/ui';
 import { API_URL } from '../../lib/api';
 import { changePin, logout, useRole, useSession } from '../../lib/auth';
 import { errorText, tr, useT } from '../../lib/i18n';
@@ -95,6 +95,7 @@ export default function More() {
       </Txt>
 
       {pinOpen && <PinSheet onClose={() => setPinOpen(false)} />}
+      <BusyVeil visible={syncing} label={t('pleaseWait')} />
     </Screen>
   );
 }
@@ -142,6 +143,7 @@ function PinSheet({ onClose }: { onClose: () => void }) {
       <Field label={t('newPin')} value={newPin} onChangeText={digits(setNew)} keyboardType="number-pad" secureTextEntry maxLength={6} />
       {!!error && <Banner icon="alert-circle-outline" text={error} />}
       <Btn label={t('save')} big disabled={!ok} loading={busy} onPress={save} />
+      <BusyVeil visible={busy} label={t('saving')} />
     </Sheet>
   );
 }

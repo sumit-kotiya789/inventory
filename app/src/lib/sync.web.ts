@@ -5,7 +5,7 @@ import { create } from 'zustand';
 
 import { api, ApiError, type Item } from './api';
 import { queryClient } from './auth';
-import type { MoveRow, NewMove, OpRow, QueueError } from './sync';
+import type { MoveRow, NewMove, OpRow, QueuedPhoto, QueueError } from './sync';
 
 export const useQueue = create<{ moves: MoveRow[]; ops: OpRow[] }>(() => ({ moves: [], ops: [] }));
 export const useNet = create<{ online: boolean }>(() => ({ online: true }));
@@ -15,6 +15,7 @@ export const useIssueCount = () => 0;
 export const syncNow = async () => undefined;
 export const retryIssue = (_table: 'moves' | 'item_ops', _id: number) => undefined;
 export const discardIssue = (_table: 'moves' | 'item_ops', _id: number) => undefined;
+export const queuedPhotos = (_o: Pick<OpRow, 'client_uuid' | 'photo' | 'photos'>): QueuedPhoto[] => [];
 export const issueError = (json: string | null) => {
   const e: QueueError = json ? JSON.parse(json) : { code: 'error', message: 'Rejected' };
   return new ApiError(409, e.code, e.message, e.details);
@@ -38,7 +39,7 @@ export async function recordMove(m: NewMove): Promise<'synced' | 'queued'> {
   return 'synced';
 }
 
-export async function saveItem(itemId: number | null, payload: Record<string, unknown>, photoUri: string | null) {
+export async function saveItem(itemId: number | null, payload: Record<string, unknown>, photoUris: string[]) {
   const item =
     itemId === null
       ? await api<Item>('/items', { body: { ...payload, client_uuid: uuid() } })
@@ -46,10 +47,10 @@ export async function saveItem(itemId: number | null, payload: Record<string, un
         ? await api<Item>(`/items/${itemId}`, { method: 'PUT', body: payload })
         : null;
   const id = item?.id ?? itemId!;
-  if (photoUri) {
+  for (const uri of photoUris) {
     const form = new FormData();
-    form.append('photo', await (await fetch(photoUri)).blob(), 'photo.jpg');
-    await api<Item>(`/items/${id}/photo`, { form, timeout: 60000 });
+    form.append('photo', await (await fetch(uri)).blob(), 'photo.jpg');
+    await api<Item>(`/items/${id}/photos`, { form, timeout: 60000 });
   }
   refresh();
   return { status: 'synced' as const, id };

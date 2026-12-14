@@ -254,7 +254,7 @@ $('#pinBtn').addEventListener('click', () => {
 });
 
 // ---------- router ----------
-const pages = { dashboard: pageDashboard, items: pageItems, history: pageHistory, categories: pageCategories, users: pageUsers };
+const pages = { dashboard: pageDashboard, items: pageItems, history: pageHistory, tree: pageTree, categories: pageCategories, users: pageUsers };
 
 async function render() {
   if (!token) return showLogin();
@@ -381,6 +381,7 @@ async function itemsTable() {
   const d = await api('/items?' + qs);
   if (!d.items.length) return el('div', { class: 'tablewrap' }, empty('search', 'No items match these filters.'));
   const showCost = d.items.some((i) => 'cost' in i);
+  const paths = new Map(treeRows().map((r) => [r.c.id, r.path]));
   return el('div', { class: 'stack' },
     el('div', { class: 'tablewrap' }, el('table', {},
       el('thead', {}, el('tr', {}, el('th', {}, 'Item'), el('th', {}, 'Type'), el('th', {}, 'Colour'),
@@ -388,7 +389,7 @@ async function itemsTable() {
       el('tbody', {}, d.items.map((i) => el('tr', {},
         el('td', {}, el('div', { class: 'itemcell' }, thumb(i.thumb_url, i.name), el('div', {},
           el('div', { class: 'nm' }, i.name, !i.active && el('span', { style: 'margin-left:8px' }, pill('Removed'))),
-          el('div', { class: 'sub' }, [i.size, i.kind, ...meta.fields.map((cf) => i.extra?.[cf.id] && `${cf.name}: ${i.extra[cf.id]}`)].filter(Boolean).join(' · '))))),
+          el('div', { class: 'sub' }, [paths.get(i.category_id), i.size, i.kind, ...meta.fields.map((cf) => i.extra?.[cf.id] && `${cf.name}: ${i.extra[cf.id]}`)].filter(Boolean).join(' · '))))),
         el('td', {}, i.type ?? dash()),
         el('td', {}, i.color ? el('span', { class: 'clr' }, swatch(i.color), i.color) : dash()),
         el('td', { class: 'num' }, el('span', { class: 'qty' + (i.low ? ' low' : '') }, fmt(i.qty)), el('span', { class: 'unit' }, ' ' + i.unit), i.low && pill('Low', 'low', 'alert')),
@@ -408,8 +409,11 @@ function itemDialog(item) {
   const it = item ?? { unit: 'pcs', min_qty: 0 };
   // Category pickers come from the lists on the Categories page; an old value that is no longer listed is kept as an option.
   const pick = (list, value) => select([...new Set([...list, ...(value ? [value] : [])])].map((v) => [v, v]), value, '— None —');
+  // Items sit in a last-level category of the tree. The item's own category stays listed even if it was turned off.
+  const leaves = treeRows().filter((r) => (r.open && r.leaf) || r.c.id === it.category_id);
   const f = {
     name: el('input', { value: it.name ?? '', required: true, maxlength: 120, placeholder: 'e.g. Kaju Katli Box 500g' }),
+    category_id: select(leaves.map((r) => [r.c.id, r.path]), it.category_id, '— None —'),
     kind: pick(meta.kinds, it.kind),
     type: pick(meta.types, it.type),
     color: pick(meta.colors, it.color),
@@ -417,30 +421,47 @@ function itemDialog(item) {
     unit: select(meta.units, it.unit),
     min_qty: el('input', { type: 'number', min: 0, step: 'any', value: it.min_qty ?? 0 }),
     cost: el('input', { type: 'number', min: 0, step: '0.01', value: it.cost ?? '', placeholder: 'Optional' }),
+    capacity_ml: el('input', { value: it.capacity_ml ?? '', maxlength: 15, placeholder: 'e.g. 250 or 500-750' }),
   };
+  // A new item starts with its category's unit and a name ("Basic Box 250g"); both can still be changed.
+  let nameTouched = !isNew;
+  f.name.addEventListener('input', () => { nameTouched = !!f.name.value.trim(); }); // cleared: the category fills it again
+  const capField = field('Capacity (ml)', f.capacity_ml, 'For containers and jars');
+  const showCap = () => { capField.hidden = !f.capacity_ml.value.trim() && !wantsCapacity(Number(f.category_id.value)); };
+  showCap();
+  f.category_id.addEventListener('change', () => {
+    showCap();
+    const c = meta.categories.find((x) => x.id === Number(f.category_id.value));
+    if (!isNew || !c) return;
+    f.unit.value = c.default_unit;
+    if (!nameTouched) f.name.value = autoName(c.id);
+  });
   const custom = meta.fields.map((cf) => [cf, pick(cf.options, it.extra?.[cf.id])]); // the owner's own categories
   const opening = el('input', { type: 'number', min: 0, step: 'any', value: 0 });
-  let preview = it.photo_url ? el('img', { class: 'preview', src: it.photo_url, alt: '' }) : el('div', { class: 'preview' }, icon('image'));
-  const photo = el('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp',
+  const strip = el('div', { class: 'previews' }, el('div', { class: 'preview' }, icon('image')));
+  const files = el('input', { type: 'file', multiple: true, accept: 'image/jpeg,image/png,image/webp',
     onchange: () => {
-      const file = photo.files[0];
-      if (!file) return;
-      const img = el('img', { class: 'preview', src: URL.createObjectURL(file), alt: '' });
-      preview.replaceWith(img);
-      preview = img;
+      if (files.files.length > 7) toast('An item can have 7 photos. The first 7 are used.', true);
+      strip.replaceChildren(...[...files.files].slice(0, 7).map((file) => el('img', { class: 'preview', src: URL.createObjectURL(file), alt: '' })));
     } });
   const active = el('input', { type: 'checkbox', checked: it.active !== false });
 
   const fields = [
-    el('label', { class: 'drop' }, preview, photo,
-      el('div', {}, el('div', { class: 'nm' }, it.photo_url ? 'Change photo' : 'Add a photo'), el('div', { class: 'note' }, 'JPG, PNG or WebP. Shrunk to 1000px before upload.'))),
+    isNew
+      ? el('label', { class: 'drop' }, strip, files,
+        el('div', {}, el('div', { class: 'nm' }, 'Add photos'), el('div', { class: 'note' }, 'Up to 7. The first one is the main photo. JPG, PNG or WebP.')))
+      : photoManager(it),
+    field('Category', f.category_id, 'Last level of the category tree. It fills in the name.'),
     field('Name *', f.name),
-    el('div', { class: 'grid2' }, field('Kind', f.kind), field('Type', f.type), field('Colour', f.color), field('Size', f.size),
-      ...custom.map(([cf, input]) => field(cf.name, input))),
-    el('p', { class: 'note' }, 'Every category is optional. Add or change them on the Categories page.'),
     el('div', { class: 'grid2' }, field('Unit', f.unit), field('Cost per unit (₹)', f.cost),
-      field('Alert when stock is at or below', f.min_qty),
-      isNew && field('Opening stock', opening, 'Saved as an "Opening stock" entry')),
+      field('Alert when stock is at or below', f.min_qty), isNew && field('Opening stock', opening, 'Saved as an "Opening stock" entry'),
+      capField),
+    // Kind, type, colour and size are rarely needed (the category already says 250g): folded away unless the item uses them.
+    el('details', { class: 'more', open: [it.kind, it.type, it.color, it.size, ...Object.values(it.extra ?? {})].some(Boolean) },
+      el('summary', {}, 'More details (kind, type, colour, size)'),
+      el('div', { class: 'grid2' }, field('Kind', f.kind), field('Type', f.type), field('Colour', f.color), field('Size', f.size),
+        ...custom.map(([cf, input]) => field(cf.name, input))),
+      el('p', { class: 'note' }, 'Every one is optional. Add or change the lists on the Categories page.')),
     !isNew && el('label', { class: 'check' }, active, 'Active (shown in the app)'),
   ];
   const removeBtn = !isNew && it.active && btn('Remove', 'trash', { class: 'danger', onclick: async () => {
@@ -464,21 +485,77 @@ function itemDialog(item) {
       ? await api('/items', { method: 'POST', body: { ...body, client_uuid: uuid() } })
       : await api('/items/' + it.id, { method: 'PUT', body });
     itemOptions = null; // History's item list reloads with the new name
-    const file = photo.files[0];
-    if (file) {
-      const fd = new FormData();
-      fd.append('photo', await shrink(file), 'photo.jpg');
-      try {
-        await api(`/items/${saved.id ?? it.id}/photo`, { method: 'POST', form: fd });
-      } catch (e) {
-        toast('Item saved, but the photo failed: ' + e.message, true);
-        itemsState.reload?.();
-        return;
+    if (isNew) {
+      for (const [n, file] of [...files.files].slice(0, 7).entries()) {
+        const fd = new FormData();
+        fd.append('photo', await shrink(file), 'photo.jpg');
+        try {
+          await api(`/items/${saved.id}/photos`, { method: 'POST', form: fd });
+        } catch (e) {
+          toast(`Item added, but photo ${n + 1} failed: ${e.message}`, true);
+          itemsState.reload?.();
+          return;
+        }
       }
     }
     toast(isNew ? 'Item added' : 'Item saved');
     itemsState.reload?.();
   }, [removeBtn]);
+}
+
+/** Photos of a saved item: add (several at once), choose the main one, move, delete. Each change is saved at once. */
+function photoManager(item) {
+  const box = el('div', { class: 'field' });
+  const draw = (it) => {
+    const photos = it.photos ?? [];
+    const save = async (request, msg) => {
+      try {
+        draw(await request);
+        toast(msg);
+        itemsState.reload?.();
+      } catch (e) {
+        toast(e.message, true);
+      }
+    };
+    // The main photo always shows first, so only the others move.
+    const move = (i, dir) => {
+      const ids = photos.map((p) => p.id);
+      [ids[i], ids[i + dir]] = [ids[i + dir], ids[i]];
+      save(api(`/items/${it.id}/photos`, { method: 'PUT', body: { order: ids } }), 'Order saved');
+    };
+    const add = el('input', { type: 'file', multiple: true, accept: 'image/jpeg,image/png,image/webp', hidden: true, onchange: async () => {
+      const list = [...add.files].slice(0, 7 - photos.length);
+      let last = it;
+      try {
+        for (const file of list) {
+          const fd = new FormData();
+          fd.append('photo', await shrink(file), 'photo.jpg');
+          last = await api(`/items/${it.id}/photos`, { method: 'POST', form: fd });
+        }
+        toast(list.length === 1 ? 'Photo added' : `${list.length} photos added`);
+      } catch (e) {
+        toast(e.message, true);
+      }
+      draw(last);
+      itemsState.reload?.();
+    } });
+    box.replaceChildren(`Photos · ${photos.length} of 7`,
+      el('div', { class: 'photos' },
+        photos.map((p, i) => el('div', { class: 'ptile' + (p.is_primary ? ' primary' : '') },
+          el('img', { src: p.thumb_url, alt: '' }),
+          p.is_primary
+            ? el('span', { class: 'tag' }, 'Main')
+            : el('div', { class: 'tools' },
+              ib('star', 'Make it the main photo', () => save(api(`/items/${it.id}/photos`, { method: 'PUT', body: { primary_id: p.id } }), 'Main photo changed')),
+              ib('left', 'Move earlier', () => move(i, -1), '', { disabled: i <= 1 }),
+              ib('right', 'Move later', () => move(i, 1), '', { disabled: i === photos.length - 1 })),
+          ib('trash', 'Delete photo', () => confirm('Delete this photo?') && save(api(`/items/${it.id}/photos/${p.id}`, { method: 'DELETE' }), 'Photo deleted'), 'del'))),
+        photos.length < 7 && el('button', { type: 'button', class: 'ptile addph', onclick: () => add.click() }, icon('plus'), 'Add')),
+      add,
+      el('small', {}, 'Saved at once. The main photo shows first in the app.'));
+  };
+  draw(item);
+  return box;
 }
 
 function moveDialog(item, mode, after) {
@@ -598,6 +675,108 @@ async function historyTable() {
           el('td', { class: 'muted' }, m.note ?? ''));
       })))),
     pager(d.page, d.per_page, d.total, (p) => { st.page = p; st.reload(); }));
+}
+
+// ---------- category tree (manager+) ----------
+/** The tree depth-first, siblings in their order: [{c, depth, path, open (it and its parents are on), leaf (no active sub-categories)}]. */
+// The stock-list card an item sits in: its category's parent when that parent holds only last-level categories
+// (Basic Box › 250g, 500g…), else the category itself. Same rule as the app (app/src/lib/data.ts groupOf).
+function groupOf(id) {
+  const cats = meta.categories ?? [];
+  const leaf = cats.find((c) => c.id === id);
+  const parent = leaf && cats.find((c) => c.id === leaf.parent_id);
+  if (!parent) return leaf;
+  return cats.every((c) => c.parent_id !== parent.id || !cats.some((k) => k.parent_id === c.id)) ? parent : leaf;
+}
+
+// A name to start a new item with: "Basic Box 250g" for a size, the category's own name otherwise ("Dry Fruit Jars").
+function autoName(id) {
+  const leaf = (meta.categories ?? []).find((c) => c.id === id);
+  const g = groupOf(id);
+  if (!leaf || !g) return '';
+  const words = (s) => s.toLowerCase().match(/[a-z]{3,}/g) ?? [];
+  const named = words(leaf.name_en).some((w) => words(g.name_en).includes(w)); // "Dry Fruit Jars", "Gift Hamper": a whole name already
+  return g === leaf || named ? leaf.name_en : `${g.name_en} ${leaf.name_en}`;
+}
+
+// Capacity (ml) is asked only for containers and jars (matched by the top-level name, as in the app).
+function wantsCapacity(id) {
+  const cats = meta.categories ?? [];
+  let c = cats.find((x) => x.id === id);
+  for (let k = 0; c?.parent_id != null && k < 10; k++) c = cats.find((x) => x.id === c.parent_id);
+  return !!c && /container|jar/i.test(c.name_en);
+}
+
+function treeRows() {
+  const cats = meta.categories ?? [];
+  const out = [];
+  const walk = (parentId, depth, open, path) => cats.filter((c) => c.parent_id === parentId).forEach((c) => {
+    const row = { c, depth, open: open && c.is_active, path: path ? `${path} › ${c.name_en}` : c.name_en, leaf: !cats.some((k) => k.parent_id === c.id && k.is_active) };
+    out.push(row);
+    walk(c.id, depth + 1, row.open, row.path);
+  });
+  walk(null, 0, true, '');
+  return out;
+}
+
+async function pageTree() {
+  meta = await api('/meta');
+  const siblings = (c) => meta.categories.filter((x) => x.parent_id === c.parent_id);
+  const move = async (c, dir) => {
+    const order = siblings(c);
+    const i = order.indexOf(c);
+    [order[i], order[i + dir]] = [order[i + dir], order[i]];
+    try {
+      // Number the siblings 10, 20, 30… in the new order (only the ones that change are sent).
+      await Promise.all(order.map((x, k) => (k + 1) * 10 !== x.sort_order && api(`/categories/${x.id}`, { method: 'PUT', body: { sort_order: (k + 1) * 10 } })));
+    } catch (e) {
+      toast(e.message, true);
+    }
+    pageTree();
+  };
+  const rows = treeRows();
+  main.replaceChildren(
+    pageHead('Category tree', 'Where each item belongs. An item sits in the last level.',
+      btn('New top-level category', 'plus', { onclick: () => categoryDialog(null) })),
+    el('p', { class: 'note', style: 'margin-top:-8px' }, 'A category that holds items cannot get sub-categories. Turning a category off hides it from the item forms; its items keep it. Kind, Type, Colour and Size are still on the Categories page.'),
+    el('div', { class: 'card tree' }, rows.length ? rows.map(({ c, depth, leaf }) => {
+      const sib = siblings(c);
+      const i = sib.indexOf(c);
+      const node = el('div', { class: 'node' + (c.is_active ? '' : ' off') },
+        el('div', { class: 'grow' }, el('span', { class: 'nm' }, c.name_en), c.name_hi && el('span', { class: 'hi' }, c.name_hi)),
+        leaf && c.item_count > 0 && el('span', { class: 'unit' }, `${c.item_count} item${c.item_count === 1 ? '' : 's'}`),
+        !c.is_active && pill('Off'),
+        pill(c.default_unit),
+        el('div', { class: 'ibs' },
+          ib('up', 'Move up', () => move(c, -1), '', { disabled: i === 0 }),
+          ib('down', 'Move down', () => move(c, 1), '', { disabled: i === sib.length - 1 }),
+          ib('plus', c.item_count ? 'It holds items, so it cannot get sub-categories' : 'Add a sub-category', () => categoryDialog(null, c), '', { disabled: c.item_count > 0 || !c.is_active }),
+          ib('edit', 'Edit', () => categoryDialog(c))));
+      node.style.paddingLeft = 10 + depth * 28 + 'px';
+      return node;
+    }) : empty('layers', 'No categories yet.')));
+}
+
+/** New category (c = null) under parent (null = top level), or edit one: names, default unit, on/off. */
+function categoryDialog(c, parent = null) {
+  const name = el('input', { value: c?.name_en ?? '', required: true, maxlength: 60, placeholder: 'e.g. Basic Box' });
+  const hi = el('input', { value: c?.name_hi ?? '', maxlength: 60, placeholder: 'Optional' });
+  const unit = select(meta.units, c?.default_unit ?? parent?.default_unit ?? 'pcs');
+  const active = el('input', { type: 'checkbox', checked: c?.is_active !== false });
+  const title = c ? `Edit "${c.name_en}"` : parent ? `New under "${parent.name_en}"` : 'New top-level category';
+  openDialog(title, [
+    field('Name *', name),
+    field('Name in Hindi', hi, 'Shown in the app when it is set to Hindi.'),
+    field('Default unit', unit, 'New items here start with this unit. Each item can change it.'),
+    c && el('label', { class: 'check' }, active, 'On (shown in the item forms)'),
+  ], c ? 'Save' : 'Add', async () => {
+    const body = { name_en: name.value.trim(), name_hi: hi.value.trim(), default_unit: unit.value };
+    if (c) body.is_active = active.checked;
+    else if (parent) body.parent_id = parent.id;
+    await api(c ? `/categories/${c.id}` : '/categories', { method: c ? 'PUT' : 'POST', body });
+    toast(c ? 'Saved' : `Added "${body.name_en}"`);
+    pageTree();
+  });
 }
 
 // ---------- categories (manager+) ----------

@@ -151,13 +151,15 @@ The shop's API runs at `https://inventory.forestsafarisindia.com`, on a subdomai
 
 The app's URL is the subdomain root too (`app/eas.json` → `production`). Check it: `/health` returns ok, `/.env` returns 403, `/src/lib.php` returns 404.
 
+**Updates:** run each new file in `api/migrations/` once in phpMyAdmin, in name order, then upload the new `index.php`, `src/` and `admin/`. One exception: `2026-12-14-4-drop-item-photo-columns.sql` runs *after* the upload, because the old code still reads those columns.
+
 `deploy/` contains the production JWT secret and the owner's PIN hash. Keep it private.
 
 ### Web admin panel
 
 Open `https://inventory.forestsafarisindia.com/admin/` (locally `http://127.0.0.1:8765/api/admin/`) and log in with an owner or manager phone and PIN. Staff are sent back to the phone app.
 
-- **What it does:** Dashboard; Items (search and filters, add and edit with a photo, In/Out/Count, remove); History (date, reason, item and person filters); Categories; Users (owner only); CSV export (owner only).
+- **What it does:** Dashboard; Items (search and filters, add and edit with up to 7 photos: main photo, order, delete; In/Out/Count, remove); History (date, reason, item and person filters); Category tree (add, rename, reorder, turn off); Categories (option lists); Users (owner only); CSV export (owner only).
 - **Categories:** owners and managers manage the Kind, Type, Colour and Size lists here. Options show as chips: type in the box to add one, click one to rename, move or delete it. These lists are the pickers in the item form, both in the app and in the panel, and all four are optional on an item. Renaming also updates every item that uses the name, and renaming onto an existing name merges the two. Deleting only removes the name from the list.
 - **Logos:** click an option to give it a logo (PNG, JPG or WebP). It is saved as a 300 px JPEG (transparent parts turn white) and shows as that option's tile in the app's New item screen. A logo follows its option when it is renamed. Options without one show a 3D box with their first letter, colours a 3D ball, sizes plain text.
 - **Your own categories:** "+ New category" adds a category such as Flavour or Occasion, with its own options. It shows in both item forms and as a column in the items CSV. Values are stored per item in `items.extra` (JSON, keyed by the category id), so renaming a category keeps them. Deleting a category hides its values.
@@ -219,7 +221,14 @@ All responses are JSON, `{"ok":true,"data":...}` or `{"ok":false,"error":{"code"
 | GET | `/items/{id}` | any user | |
 | PUT | `/items/{id}` | manager+ | Partial update. `qty` is read-only (use stock moves) |
 | DELETE | `/items/{id}` | manager+ | Soft delete (`active=0`), history kept |
-| POST | `/items/{id}/photo` | manager+ | multipart `photo` (jpeg/png/webp ≤2 MB). Saved as 1000px JPEG + 300px thumb |
+| POST | `/items/{id}/photo` | manager+ | Single-photo upload of app v1.0.5: replaces the main photo (or adds the first). multipart `photo` (jpeg/png/webp ≤2 MB), saved as 1000px JPEG + 300px thumb |
+| POST | `/items/{id}/photos` | manager+ | multipart `photo`, optional `client_uuid` (a resend → 200 `duplicate`). Max 7 per item (409 `photo_limit`). The first photo becomes the main one |
+| PUT | `/items/{id}/photos` | manager+ | `{order?: [all photo ids], primary_id?}`: reorder and/or choose the main photo |
+| DELETE | `/items/{id}/photos/{photoId}` | manager+ | Deleting the main photo makes the next one in order the main photo |
+| GET | `/categories` | any user | The category tree, flat: `id, parent_id, name_en, name_hi, default_unit, sort_order, is_active, item_count` |
+| POST | `/categories` | manager+ | `{parent_id?, name_en, name_hi?, default_unit?, sort_order?}`. Unit defaults to the parent's. 409 if the parent holds items or the name is taken there |
+| PUT | `/categories/{id}` | manager+ | `name_en, name_hi, default_unit, sort_order, is_active` |
+| DELETE | `/categories/{id}` | manager+ | Deactivates: gone from the pickers, items keep it |
 | POST | `/stock/move` | any user | `{client_uuid, item_id, reason, qty_delta, note?, created_at?}`. Same uuid twice → 200 with the first result |
 | POST | `/stock/sync` | any user | `{movements:[…≤200]}` → per-entry `ok / duplicate / rejected` |
 | GET | `/stock/history` | any user | `item_id, user_id (manager+), reason, from, to, page, per_page≤200`. Staff see only their own |
@@ -229,13 +238,15 @@ All responses are JSON, `{"ok":true,"data":...}` or `{"ok":false,"error":{"code"
 | POST | `/users` | owner | `{name, phone, pin, role}` |
 | PUT | `/users/{id}` | owner | `name, phone, role, active, pin` (PIN reset logs that user out) |
 | DELETE | `/users/{id}` | owner | Only users with no stock history; otherwise block them |
-| GET | `/meta` | any user | Reasons (with Hindi labels); the category lists `kinds`, `types`, `colors`, `sizes`; your own categories `fields: [{id, name, options}]`; `logos: {list: {option: url}}`; units; roles |
+| GET | `/meta` | any user | Reasons (with Hindi labels); the category tree `categories` (as `GET /categories`); the option lists `kinds`, `types`, `colors`, `sizes`; your own categories `fields: [{id, name, options}]`; `logos: {list: {option: url}}`; units; roles |
 | PUT | `/meta` | manager+ | `{kinds?, types?, colors?, sizes?, fields?}`: replace whole lists (add, delete, reorder). A field without `id` is new and gets one. Items keep their values |
 | POST | `/meta/rename` | manager+ | `{list, from, to}`: renames an option and every item using it → `{list, items_updated}`. `list` is `kinds`/`types`/`colors`/`sizes` or `field:<id>`. The option's logo moves with it |
 | POST | `/meta/logo` | manager+ | multipart `list`, `option`, `photo` (jpeg/png/webp ≤2 MB): sets or replaces that option's logo → the same as `GET /meta` |
 | DELETE | `/meta/logo?list=&option=` | manager+ | Removes the logo → the same as `GET /meta` |
 
 Items carry `extra: {fieldId: value}` for your own categories. On `POST`/`PUT /items` it replaces all of them, and values for unknown ids are dropped.
+
+Items also carry `category_id` (an active last-level category, or null: 422 `category_not_leaf` otherwise), `capacity_ml` (`"250"` or a range `"500-750"`), and `photos: [{id, url, thumb_url, is_primary}]`, main photo first. `photo_url` and `thumb_url` are the main photo's. Units: `pcs, kg, g, ltr, ml, bundle`. A new item without `unit` takes its category's `default_unit`, else `pcs`.
 
 **Stock reasons**
 
@@ -304,7 +315,7 @@ The server enforces every rule. The app only hides what a role cannot use.
 
 ## 8. What was tested
 
-- **API:** `tests/smoke.sh`, 112/112 passing against MariaDB 10.4 (XAMPP) on PHP 8.x. It covers auth and rate limiting, roles, cost hiding, sign rules, no negative stock, duplicate `client_uuid`, sync batches, photo validation and resizing, option logos, reports, CSV and the last-owner guard.
+- **API:** `tests/smoke.sh`, 192/192 passing against MariaDB 10.4 (XAMPP) on PHP 8.x, on a database upgraded with the migrations and on a fresh one from `schema.sql`. It covers auth and rate limiting, roles, cost hiding, sign rules, no negative stock, duplicate `client_uuid`, sync batches, photo validation and resizing, up to 7 photos with exactly one main photo, option logos, the category tree, unit defaults, hamper stock changed by hand only, reports, CSV and the last-owner guard.
 - **App:**
   - `tsc --noEmit` and `expo lint` are clean.
   - `expo-doctor` passes 20/20.

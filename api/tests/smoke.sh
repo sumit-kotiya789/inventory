@@ -26,8 +26,9 @@ RL_PHONE="811${R6}9"
 req() {
   local args=(-s -o "$TMP/body" -w '%{http_code}' -X "$1" "$BASE$2")
   [ -n "${3:-}" ] && args+=(-H "Authorization: Bearer $3")
-  [ -n "${4:-}" ] && args+=(-H 'Content-Type: application/json' --data "$4")
-  CODE="$(curl "${args[@]}")"
+  # body through stdin: on Windows, non-ASCII text in a curl argument is mangled by the code page
+  [ -n "${4:-}" ] && args+=(-H 'Content-Type: application/json' --data-binary @-)
+  CODE="$(printf '%s' "${4:-}" | curl "${args[@]}")"
   BODY="$(cat "$TMP/body")"
 }
 
@@ -56,6 +57,10 @@ check() { # name expected actual
     FAIL=$((FAIL + 1)); echo "  FAIL  $1 (expected '$2', got '$3')"; echo "        body: ${BODY:0:300}"
   fi
 }
+
+# pcount -> "photos/primaries" of the item in $BODY; pids -> its photo ids in order, comma separated
+pcount() { printf '%s' "$BODY" | $PHPN -r '$p = json_decode(stream_get_contents(STDIN), true)["data"]["photos"] ?? []; echo count($p), "/", count(array_filter($p, fn($x) => $x["is_primary"]));'; }
+pids() { printf '%s' "$BODY" | $PHPN -r 'echo implode(",", array_column(json_decode(stream_get_contents(STDIN), true)["data"]["photos"] ?? [], "id"));'; }
 
 uuid() { $PHPN -r '$b=random_bytes(16);$b[6]=chr(ord($b[6])&0x0f|0x40);$b[8]=chr(ord($b[8])&0x3f|0x80);echo vsprintf("%s%s-%s-%s-%s-%s%s%s",str_split(bin2hex($b),4));'; }
 mv() { printf '{"client_uuid":"%s","item_id":%s,"qty_delta":%s,"reason":"%s","note":"%s"}' "$1" "$2" "$3" "$4" "${5:-}"; }
@@ -114,6 +119,15 @@ check "create with client_uuid 201" 201 "$CODE"
 req POST /items "$MGR" "$(printf '{"client_uuid":"%s","name":"Offline Box %s"}' "$CU" "$R6")"
 check "same client_uuid replay 200" 200 "$CODE"
 check "  duplicate flag" true "$(j data.duplicate)"
+
+echo "== units"
+req POST /items "$MGR" "$(printf '{"name":"Smoke Cup %s","unit":"ml"}' "$R6")"
+check "item in ml 201" 201 "$CODE"
+check "  unit ml" ml "$(j data.unit)"
+req POST /items "$MGR" '{"name":"Bad unit","unit":"box"}'
+check "unknown unit 422" 422 "$CODE"
+req GET /meta "$STAFF"
+check "meta lists 6 units" '["pcs","kg","g","ltr","ml","bundle"]' "$(j data.units)"
 
 echo "== stock in/out (staff)"
 U1="$(uuid)"
@@ -199,6 +213,64 @@ check "manager upload 200" 200 "$CODE"
 THUMB="$(j data.thumb_url)"
 TH="$(curl -s -o /dev/null -w '%{http_code} %{content_type}' "$THUMB")"
 check "  thumbnail served as jpeg" "200 image/jpeg" "$TH"
+check "  it is the primary photo" "1/1" "$(pcount)"
+
+echo "== multiple photos (max 7, exactly one primary)"
+addphoto() { # TOKEN [CLIENT_UUID] -> CODE, BODY (adds p.png to $ITEM)
+  local args=(-s -o body -w '%{http_code}' -H "Authorization: Bearer $1" -F "photo=@p.png;type=image/png")
+  [ -n "${2:-}" ] && args+=(-F "client_uuid=$2")
+  CODE="$(cd "$TMP" && curl "${args[@]}" "$BASE/items/$ITEM/photos")"
+  BODY="$(cat "$TMP/body")"
+}
+addphoto "$STAFF"
+check "staff adds photo 403" 403 "$CODE"
+PU="$(uuid)"
+addphoto "$MGR" "$PU"
+check "manager adds 2nd photo 201" 201 "$CODE"
+check "  2 photos, 1 primary" "2/1" "$(pcount)"
+check "  first photo stays primary" "$THUMB" "$(j data.photos.0.thumb_url)"
+addphoto "$MGR" "$PU"
+check "same client_uuid replay 200" 200 "$CODE"
+check "  duplicate flag" true "$(j data.duplicate)"
+check "  still 2 photos" "2/1" "$(pcount)"
+for n in 3 4 5 6 7; do
+  addphoto "$MGR"
+  check "photo #$n 201" 201 "$CODE"
+done
+check "  7 photos, 1 primary" "7/1" "$(pcount)"
+addphoto "$MGR"
+check "8th photo 409" 409 "$CODE"
+check "  code photo_limit" photo_limit "$(j error.code)"
+upload "$MGR" "$TMP/p.png" image/png
+check "old single-photo upload replaces primary 200" 200 "$CODE"
+check "  still 7, 1 primary" "7/1" "$(pcount)"
+IDS="$(pids)"
+P4="$(printf '%s' "$IDS" | cut -d, -f4)"
+req PUT "/items/$ITEM/photos" "$STAFF" "{\"primary_id\":$P4}"
+check "staff set primary 403" 403 "$CODE"
+req PUT "/items/$ITEM/photos" "$MGR" "{\"primary_id\":$P4}"
+check "set primary 200" 200 "$CODE"
+check "  chosen photo is primary" "$P4" "$(j data.photos.0.id)"
+check "  still exactly 1 primary" "7/1" "$(pcount)"
+REV="$(printf '%s' "$IDS" | $PHPN -r 'echo implode(",", array_reverse(explode(",", stream_get_contents(STDIN))));')"
+WANT="$(printf '%s' "$REV" | $PHPN -r '$p = $argv[1]; echo implode(",", array_merge([$p], array_diff(explode(",", stream_get_contents(STDIN)), [$p])));' "$P4")"
+req PUT "/items/$ITEM/photos" "$MGR" "{\"order\":[$REV]}"
+check "reorder 200" 200 "$CODE"
+check "  new order kept (primary first)" "$WANT" "$(pids)"
+req PUT "/items/$ITEM/photos" "$MGR" "{\"order\":[$P4]}"
+check "reorder missing photos 422" 422 "$CODE"
+req PUT "/items/$ITEM/photos" "$MGR" '{"primary_id":999999999}'
+check "primary from another item 404" 404 "$CODE"
+NEXT="$(printf '%s' "$WANT" | cut -d, -f2)"
+req DELETE "/items/$ITEM/photos/$P4" "$STAFF"
+check "staff delete photo 403" 403 "$CODE"
+req DELETE "/items/$ITEM/photos/$P4" "$MGR"
+check "delete primary 200" 200 "$CODE"
+check "  6 left, 1 primary" "6/1" "$(pcount)"
+check "  next in order became primary" "$NEXT" "$(j data.photos.0.id)"
+check "  thumb_url follows the primary" "$(j data.photos.0.thumb_url)" "$(j data.thumb_url)"
+req DELETE "/items/$ITEM/photos/$P4" "$MGR"
+check "delete it again 404" 404 "$CODE"
 
 echo "== reports"
 req GET /reports/summary "$MGR"
@@ -271,6 +343,99 @@ req GET "/items/$ITEM" "$MGR"
 check "  item value renamed" "Kesar Pista" "$(j "data.extra.$FID")"
 req PUT /meta "$MGR" "{\"fields\":$ORIG_FIELDS}"
 check "categories restored" 200 "$CODE"
+
+echo "== category tree"
+catid() { # NAME [PARENT_ID] -> id of that category in $BODY (a list of categories)
+  printf '%s' "$BODY" | $PHPN -r 'foreach (json_decode(stream_get_contents(STDIN), true)["data"] as $c) if ($c["name_en"] === $argv[1] && ($argv[2] === "" || $c["parent_id"] == $argv[2])) { echo $c["id"]; break; }' "$1" "${2:-}"
+}
+req GET /categories "$STAFF"
+check "staff reads the tree 200" 200 "$CODE"
+C_BOX="$(catid 'Mithai Box')"; C_BASIC="$(catid 'Basic Box' "$C_BOX")"; C_500="$(catid 500g "$C_BASIC")"
+C_RIB="$(catid Ribbons)"; C_HAMPER="$(catid 'Gift Hamper')"
+[ -n "$C_500" ] && check "  seeded Mithai Box > Basic Box > 500g" yes yes || check "  seeded Mithai Box > Basic Box > 500g" yes no
+[ -n "$C_HAMPER" ] && check "  seeded Gift Hamper" yes yes || check "  seeded Gift Hamper" yes no
+req GET /meta "$STAFF"
+check "  tree is in /meta too" yes "$([ "$(j data.categories)" != __missing__ ] && echo yes)"
+req POST /categories "$STAFF" '{"name_en":"Nope"}'
+check "staff adds category 403" 403 "$CODE"
+req POST /categories "$MGR" "$(printf '{"name_en":"Smoke Cat %s","default_unit":"kg"}' "$R6")"
+check "manager adds root 201" 201 "$CODE"
+C_ROOT="$(j data.id)"
+req POST /categories "$MGR" "{\"parent_id\":$C_ROOT,\"name_en\":\"Leaf\"}"
+check "add sub-category 201" 201 "$CODE"
+C_LEAF="$(j data.id)"
+check "  takes the parent's unit" kg "$(j data.default_unit)"
+req POST /categories "$MGR" "{\"parent_id\":$C_ROOT,\"name_en\":\"LEAF\"}"
+check "same name under same parent 409" 409 "$CODE"
+req POST /categories "$MGR" '{"parent_id":999999999,"name_en":"Orphan"}'
+check "unknown parent 404" 404 "$CODE"
+req PUT "/categories/$C_LEAF" "$STAFF" '{"name_en":"X"}'
+check "staff renames category 403" 403 "$CODE"
+req PUT "/categories/$C_LEAF" "$MGR" '{"name_en":"Smoke Leaf","name_hi":"पत्ता","sort_order":5}'
+check "rename + reorder 200" 200 "$CODE"
+check "  hindi name saved" "पत्ता" "$(j data.name_hi)"
+check "  sort order saved" 5 "$(j data.sort_order)"
+req POST /items "$MGR" "{\"name\":\"On a branch\",\"category_id\":$C_ROOT}"
+check "item on a non-leaf 422" 422 "$CODE"
+check "  code category_not_leaf" category_not_leaf "$(j error.code)"
+req POST /items "$MGR" "$(printf '{"name":"Smoke Leaf Item %s","category_id":%s,"capacity_ml":"500-750"}' "$R6" "$C_LEAF")"
+check "item on a leaf 201" 201 "$CODE"
+LEAF_ITEM="$(j data.id)"
+check "  category saved" "$C_LEAF" "$(j data.category_id)"
+check "  capacity range saved" 500-750 "$(j data.capacity_ml)"
+req POST /items "$MGR" '{"name":"Bad capacity","capacity_ml":"lots"}'
+check "bad capacity 422" 422 "$CODE"
+req POST /categories "$MGR" "{\"parent_id\":$C_LEAF,\"name_en\":\"Deeper\"}"
+check "sub-category under one with items 409" 409 "$CODE"
+req GET /categories "$STAFF"
+check "  item counted on its category" 1 "$(printf '%s' "$BODY" | $PHPN -r 'foreach (json_decode(stream_get_contents(STDIN), true)["data"] as $c) if ($c["id"] == $argv[1]) echo $c["item_count"];' "$C_LEAF")"
+req DELETE "/categories/$C_LEAF" "$STAFF"
+check "staff deactivates 403" 403 "$CODE"
+req DELETE "/categories/$C_LEAF" "$MGR"
+check "deactivate 200" 200 "$CODE"
+check "  inactive" false "$(j data.is_active)"
+req POST /items "$MGR" "{\"name\":\"In a closed category\",\"category_id\":$C_LEAF}"
+check "new item in inactive category 422" 422 "$CODE"
+req PUT "/items/$LEAF_ITEM" "$MGR" "{\"name\":\"Smoke Leaf Item $R6 b\",\"category_id\":$C_LEAF}"
+check "item keeps its inactive category on edit 200" 200 "$CODE"
+req PUT "/categories/$C_LEAF" "$MGR" '{"is_active":true}'
+check "reactivate 200" 200 "$CODE"
+
+echo "== unit defaults from the category"
+req POST /items "$MGR" "$(printf '{"name":"Smoke Ribbon %s","category_id":%s}' "$R6" "$C_RIB")"
+check "ribbon without unit 201" 201 "$CODE"
+check "  unit bundle (Ribbons default)" bundle "$(j data.unit)"
+req POST /items "$MGR" "$(printf '{"name":"Smoke Ribbon Roll %s","category_id":%s,"unit":"pcs"}' "$R6" "$C_RIB")"
+check "  item overrides it: pcs" pcs "$(j data.unit)"
+req POST /items "$MGR" "$(printf '{"name":"Smoke 500g Box %s","category_id":%s}' "$R6" "$C_500")"
+check "  box: pcs" pcs "$(j data.unit)"
+req POST /items "$MGR" "$(printf '{"name":"Smoke Kg Thing %s","category_id":%s}' "$R6" "$C_LEAF")"
+check "  own category default: kg" kg "$(j data.unit)"
+req PUT "/categories/$C_LEAF" "$MGR" '{"default_unit":"box"}'
+check "unknown default unit 422" 422 "$CODE"
+req DELETE "/categories/$C_ROOT" "$MGR"
+check "test category turned off (keeps pickers clean) 200" 200 "$CODE"
+
+echo "== hamper stock is manual (no parts taken out)"
+req POST /items "$MGR" "$(printf '{"name":"Smoke Part %s","opening_qty":20}' "$R6")"
+PART="$(j data.id)"
+req POST /items "$MGR" "$(printf '{"name":"Smoke Hamper %s","category_id":%s,"opening_qty":2,"min_qty":2}' "$R6" "$C_HAMPER")"
+check "hamper item 201" 201 "$CODE"
+HAMPER="$(j data.id)"
+check "  at its alert level: low" true "$(j data.low)"
+req GET "/items?low=1&q=Smoke%20Hamper%20$R6" "$STAFF"
+check "  in the low-stock filter" 1 "$(j data.total)"
+req POST /stock/move "$STAFF" "$(mv "$(uuid)" "$HAMPER" 3 purchase)"
+check "hamper in +3 201" 201 "$CODE"
+check "  hamper qty 5" 5 "$(j data.item.qty)"
+req POST /stock/move "$STAFF" "$(mv "$(uuid)" "$HAMPER" -1 sale)"
+check "hamper sale -1 201" 201 "$CODE"
+req GET "/items/$PART" "$STAFF"
+check "  part qty untouched (20)" 20 "$(j data.qty)"
+req GET "/stock/history?item_id=$PART" "$MGR"
+check "  part has only its opening entry" 1 "$(j data.total)"
+req GET "/stock/history?item_id=$HAMPER" "$MGR"
+check "  hamper: opening + in + sale" 3 "$(j data.total)"
 
 echo "== owner safety"
 req PUT "/users/$OWNER_ID" "$OWNER" '{"role":"manager"}'

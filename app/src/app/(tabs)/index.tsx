@@ -1,45 +1,109 @@
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Animated, Easing, FlatList, Pressable, StyleSheet, View } from 'react-native';
+import { Image } from 'expo-image';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { AccessibilityInfo, Animated, BackHandler, Easing, FlatList, Modal, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 
-import { Badge, Banner, Card, Chip, Chips, Empty, Field, fmt, Icon, IconBtn, LoadingVeil, PulseTxt, Refresh, Rise, Screen, Skeleton, Thumb, Txt } from '../../components/ui';
+import { Banner, Card, Empty, Field, fmt, Icon, IconBtn, LoadingVeil, PulseTxt, Refresh, Rise, Screen, Sheet, Skeleton, Thumb, Txt } from '../../components/ui';
 import type { Item } from '../../lib/api';
 import { useRole } from '../../lib/auth';
-import { useStockItems } from '../../lib/data';
+import { catName, groupOf, rootOf, round3, useCategoryPaths, useMeta, useStockItems } from '../../lib/data';
 import { errorText, useT } from '../../lib/i18n';
+import { usePrefs } from '../../lib/prefs';
 import { useNet, usePendingCount } from '../../lib/sync';
-import { font, GRADIENT, swatch, useColors } from '../../lib/theme';
+import { font, GRADIENT, useColors } from '../../lib/theme';
 
-const uniq = (xs: (string | null)[]) => [...new Set(xs.filter((x): x is string => !!x))].sort((a, b) => a.localeCompare(b));
+/** A stock-list card: one item, or the sizes of one box. `strip` is cut from the front of each size's name. */
+type Entry = { key: string; title: string; strip: string; items: Item[] };
+/** What the Stock tab shows: the category tiles (null), or the cards of one top-level category, of every item, of the low ones, or of items with no category. */
+type Pick = number | 'all' | 'low' | 'other' | null;
+type Tile = { key: Exclude<Pick, null>; title: string; items: Item[] };
 
 export default function StockList() {
   const t = useT();
+  const c = useColors();
+  const { width } = useWindowDimensions();
   const router = useRouter();
   const manager = useRole('manager');
   const online = useNet((s) => s.online);
   const pending = usePendingCount();
   const { items, isLoading, isRefetching, refetch, error } = useStockItems();
+  const paths = useCategoryPaths();
+  const cats = useMeta().data?.categories ?? NO_CATS;
+  const lang = usePrefs((s) => s.lang);
   const [q, setQ] = useState('');
-  const [type, setType] = useState<string | null>(null);
-  const [color, setColor] = useState<string | null>(null);
-  const [lowOnly, setLowOnly] = useState(false);
+  const [pick, setPick] = useState<Pick>(null);
+  const home = pick === null && !q.trim();
 
-  const types = useMemo(() => uniq(items.map((i) => i.type)), [items]);
-  const colors = useMemo(() => uniq(items.map((i) => i.color)), [items]);
-  const lowCount = items.filter((i) => i.low).length;
+  // Android back goes from a category to the tiles, not out of the app.
+  useFocusEffect(
+    useCallback(() => {
+      if (pick === null) return;
+      const sub = BackHandler.addEventListener('hardwareBackPress', () => (setPick(null), true));
+      return () => sub.remove();
+    }, [pick]),
+  );
+
+  // Each category's place in the tree, read top to bottom, and the top-level category it sits under.
+  const { treeRank, rootId } = useMemo(() => {
+    const treeRank = new Map<number, number>();
+    const walk = (pid: number | null) =>
+      cats
+        .filter((c) => c.parent_id === pid)
+        .sort((a, b) => a.sort_order - b.sort_order || a.name_en.localeCompare(b.name_en))
+        .forEach((c) => (treeRank.set(c.id, treeRank.size), walk(c.id)));
+    walk(null);
+    return { treeRank, rootId: new Map(cats.map((c) => [c.id, rootOf(cats, c.id)?.id])) };
+  }, [cats]);
+
+  const rank = useCallback((i: Item) => treeRank.get(i.category_id ?? 0) ?? treeRank.size, [treeRank]);
+  const rootOfItem = useCallback((i: Item) => rootId.get(i.category_id ?? 0), [rootId]);
+  const low = items.filter((i) => i.low);
+
+  // The home tiles: every item, then each top-level category that holds stock in tree order, then items with no category.
+  const sorted = [...items].sort((a, b) => rank(a) - rank(b));
+  const allTiles: Tile[] = [
+    { key: 'all', title: t('allItems'), items: sorted },
+    ...cats
+      .filter((r) => r.parent_id === null)
+      .sort((a, b) => (treeRank.get(a.id) ?? 0) - (treeRank.get(b.id) ?? 0))
+      .map((r): Tile => ({ key: r.id, title: catName(r, lang), items: sorted.filter((i) => rootOfItem(i) === r.id) })),
+    { key: 'other', title: t('otherItems'), items: sorted.filter((i) => rootOfItem(i) === undefined) },
+  ];
+  const tiles = allTiles.filter((x) => x.items.length);
+  const pickTitle = tiles.find((x) => x.key === pick)?.title ?? (pick === 'low' ? t('lowStock') : '');
 
   const shown = useMemo(() => {
     const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return items.filter((i) => {
-      if (type && i.type !== type) return false;
-      if (color && i.color !== color) return false;
-      if (lowOnly && !i.low) return false;
-      const hay = [i.name, i.kind, i.type, i.color, i.size, ...Object.values(i.extra ?? {})].join(' ').toLowerCase();
+      if (pick === 'low' && !i.low) return false;
+      if (pick === 'other' && rootOfItem(i) !== undefined) return false;
+      if (typeof pick === 'number' && rootOfItem(i) !== pick) return false;
+      const hay = [i.name, paths.get(i.category_id ?? 0), i.kind, i.type, i.color, i.size, ...Object.values(i.extra ?? {})].join(' ').toLowerCase();
       return words.every((w) => hay.includes(w));
     });
-  }, [items, q, type, color, lowOnly]);
+  }, [items, q, pick, paths, rootOfItem]);
+
+  // Sizes of one box share a card. Cards and sizes follow the category tree; items with no category come last.
+  const entries = useMemo(() => {
+    const byKey = new Map<string, Entry>();
+    for (const i of shown) {
+      const g = groupOf(cats, i.category_id);
+      const key = g ? `c${g.id}` : `i${i.id}`;
+      let e = byKey.get(key);
+      if (!e) byKey.set(key, (e = { key, title: g ? catName(g, lang) : i.name, strip: g?.name_en ?? '', items: [] }));
+      e.items.push(i);
+    }
+    for (const e of byKey.values()) e.items.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+    return [...byKey.values()].sort((a, b) => rank(a.items[0]) - rank(b.items[0]));
+  }, [shown, cats, lang, rank]);
 
   const open = (i: Item) => router.push({ pathname: '/item/[id]', params: { id: String(i.id) } });
+  // The line under a lone item: its category, or inside a category (named above the list) its alert level.
+  const sub = (i: Item) => {
+    if (typeof pick === 'number') return i.min_qty > 0 ? `${t('alertAt')} ${fmt(i.min_qty)}` : '';
+    const r = rootOf(cats, i.category_id);
+    return r ? catName(r, lang) : '';
+  };
 
   return (
     <Screen
@@ -52,30 +116,53 @@ export default function StockList() {
         {online && pending > 0 && <Banner icon="cloud-sync-outline" text={t('waiting', { n: pending })} onPress={() => router.push('/sync')} />}
         {!!error && !items.length && <Banner icon="alert-circle-outline" text={errorText(error)} onPress={() => refetch()} />}
         <Field icon="magnify" value={q} onChangeText={setQ} onClear={() => setQ('')} placeholder={t('search')} returnKeyType="search" />
-      </View>
-      <View>
-        <Chips>
-          <Chip label={t('all')} selected={!type && !color && !lowOnly} onPress={() => (setType(null), setColor(null), setLowOnly(false))} />
-          <Chip label={`${t('lowOnly')} · ${lowCount}`} icon="alert-outline" selected={lowOnly} onPress={() => setLowOnly(!lowOnly)} />
-          {types.map((x) => (
-            <Chip key={x} label={x} selected={type === x} onPress={() => setType(type === x ? null : x)} />
-          ))}
-        </Chips>
-        {colors.length > 1 && (
-          <Chips>
-            {colors.map((x) => (
-              <Chip key={x} label={x} dot={swatch(x) ?? '#EFE8E0'} selected={color === x} onPress={() => setColor(color === x ? null : x)} />
-            ))}
-          </Chips>
+        {pick !== null && (
+          <Pressable onPress={() => setPick(null)} accessibilityRole="button" accessibilityLabel={t('back')} hitSlop={6} style={st.back}>
+            <Icon name="chevron-left" size={28} color={c.text} />
+            <Txt v="h2" numberOfLines={1} style={{ flexShrink: 1 }}>
+              {pickTitle}
+            </Txt>
+            <Txt v="small" c="muted">
+              {t('itemCount', { n: shown.length })}
+            </Txt>
+          </Pressable>
         )}
       </View>
 
       {isLoading && !items.length ? (
         <LoadingRows label={t('loadingStock')} />
+      ) : home ? (
+        <FlatList
+          key="tiles"
+          data={tiles}
+          numColumns={2}
+          keyExtractor={(x) => String(x.key)}
+          style={{ flex: 1 }}
+          columnWrapperStyle={{ gap: 12 }}
+          contentContainerStyle={{ gap: 12, paddingHorizontal: 20, paddingTop: 2, paddingBottom: 120 }}
+          refreshControl={<Refresh refreshing={isRefetching} onRefresh={() => void refetch()} />}
+          ListHeaderComponent={
+            low.length > 0 ? (
+              <Card onPress={() => setPick('low')} style={[st.lowRow, { borderColor: c.low }]}>
+                <Icon name="alert-outline" size={24} color={c.low} />
+                <Txt v="strong" style={{ flex: 1, color: c.low }}>
+                  {t('lowStock')}
+                </Txt>
+                <Txt v="strong" style={{ color: c.low }}>
+                  {t('itemCount', { n: low.length })}
+                </Txt>
+                <Icon name="chevron-right" size={22} color={c.low} />
+              </Card>
+            ) : undefined
+          }
+          ListEmptyComponent={<Empty icon="package-variant" text={t('noItems')} />}
+          renderItem={({ item: x, index }) => <CategoryTile tile={x} index={index} width={(width - 52) / 2} onPress={() => setPick(x.key)} />}
+        />
       ) : (
         <FlatList
-          data={shown}
-          keyExtractor={(i) => String(i.id)}
+          key={`list-${pick}`}
+          data={entries}
+          keyExtractor={(e) => e.key}
           style={{ flex: 1 }}
           contentContainerStyle={{ gap: 10, paddingHorizontal: 20, paddingTop: 2, paddingBottom: 120 }}
           refreshControl={<Refresh refreshing={isRefetching} onRefresh={() => void refetch()} />}
@@ -83,7 +170,9 @@ export default function StockList() {
           ListEmptyComponent={
             items.length ? <Empty icon="magnify-close" title={t('noMatchTitle')} text={t('tryOther')} /> : <Empty icon="package-variant" text={t('noItems')} />
           }
-          renderItem={({ item, index }) => <ItemRow item={item} index={index} onPress={() => open(item)} />}
+          renderItem={({ item: e, index }) =>
+            e.items.length > 1 ? <GroupCard entry={e} index={index} onOpen={open} /> : <ItemRow item={e.items[0]} index={index} sub={sub(e.items[0])} onPress={() => open(e.items[0])} />
+          }
         />
       )}
 
@@ -105,7 +194,7 @@ function LoadingRows({ label }: { label: string }) {
         <View style={{ gap: 10 }}>
       {rows.map(([a, b], k) => (
         <Card key={k} style={st.row}>
-          <Skeleton h={56} w={56} r={16} />
+          <Skeleton h={62} w={62} r={31} />
           <View style={{ flex: 1, gap: 8 }}>
             <Skeleton h={14} w={a} r={6} />
             <Skeleton h={12} w={b} r={6} />
@@ -119,39 +208,218 @@ function LoadingRows({ label }: { label: string }) {
   );
 }
 
-function ItemRow({ item, index, onPress }: { item: Item; index: number; onPress: () => void }) {
+/** A home tile: a photo from the category in a ring, its name, how many items, and how many are low. */
+function CategoryTile({ tile, index, width, onPress }: { tile: Tile; index: number; width: number; onPress: () => void }) {
   const t = useT();
   const c = useColors();
-  const sub = [item.type, item.color, item.size].filter(Boolean).join(' · ');
-  const Qty = item.low ? PulseTxt : Txt;
+  const low = tile.items.filter((i) => i.low).length;
+  return (
+    <Rise i={index} style={{ width }}>
+      <Card onPress={onPress} style={st.tile}>
+        <View style={[st.ring, { borderColor: c.line }]}>
+          {tile.key === 'all' ? (
+            <View style={[st.tileIcon, { backgroundColor: c.surface2 }]}>
+              <Icon name="view-grid-outline" size={34} color={c.accent} />
+            </View>
+          ) : (
+            <Thumb uri={tile.items.find((i) => i.thumb_url)?.thumb_url} size={76} radius={38} />
+          )}
+        </View>
+        <Txt v="strong" numberOfLines={2} style={st.tileName}>
+          {tile.title}
+        </Txt>
+        <Txt v="small" c="muted" numberOfLines={1}>
+          {t('itemCount', { n: tile.items.length })}
+          {low > 0 && <Txt v="small" style={{ color: c.low }}>{` · ${t('lowCount', { n: low })}`}</Txt>}
+        </Txt>
+      </Card>
+    </Rise>
+  );
+}
+
+type Pic = { thumb: string; url: string };
+const NO_CATS: never[] = [];
+/** An item's photos, main one first: the small copy for the card, the full one for the viewer. */
+const picsOf = (i: Item): Pic[] =>
+  i.photos?.length ? i.photos.map((p) => ({ thumb: p.thumb_url, url: p.url })) : i.thumb_url ? [{ thumb: i.thumb_url, url: i.photo_url ?? i.thumb_url }] : [];
+
+/** Every card is one height: photo, name, one line under it, and the stock as a badge. Tap the photo to see it full screen. */
+function Row({ index, pics, title, sub, badge, pending, onPress }: { index: number; pics: Pic[]; title: string; sub: ReactNode; badge: ReactNode; pending?: boolean; onPress: () => void }) {
+  const c = useColors();
+  const [view, setView] = useState<Pic | null>(null);
   return (
     <Rise i={index}>
       <Card onPress={onPress} style={st.row}>
-        <Thumb uri={item.thumb_url} size={56} radius={16} />
-        <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-          <Txt v="strong" numberOfLines={2}>
-            {item.name}
-          </Txt>
-          {(item.low || item.pending) && (
-            <View style={{ flexDirection: 'row', gap: 6 }}>
-              {item.low && <Badge label={t('low')} />}
-              {item.pending && <Badge label={t('pendingTag')} kind="soft" />}
-            </View>
-          )}
-          {!!sub && (
-            <Txt v="small" c="muted" numberOfLines={1}>
-              {sub}
+        <Slideshow pics={pics} size={58} onPress={setView} />
+        <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <Txt v="strong" numberOfLines={1} style={{ flexShrink: 1 }}>
+              {title}
             </Txt>
-          )}
-        </View>
-        <View style={st.qtyBox}>
-          <Qty style={[st.qty, { color: item.low ? c.low : c.text }]}>{fmt(item.qty)}</Qty>
-          <Txt v="small" c="muted" style={{ paddingBottom: 4 }}>
-            {t(`u_${item.unit}`)}
+            {pending && <Icon name="cloud-upload-outline" size={16} color={c.muted} />}
+          </View>
+          <Txt v="small" c="muted" numberOfLines={1}>
+            {sub}
           </Txt>
         </View>
+        {badge}
       </Card>
+      {view && <PhotoViewer pic={view} onClose={() => setView(null)} />}
     </Rise>
+  );
+}
+
+function ItemRow({ item, index, sub, onPress }: { item: Item; index: number; sub: string; onPress: () => void }) {
+  const t = useT();
+  return (
+    <Row
+      index={index}
+      pics={picsOf(item)}
+      title={item.name}
+      sub={[item.type, item.color, item.size].filter(Boolean).join(' · ') || sub}
+      badge={<QtyBadge qty={item.qty} unit={t(`u_${item.unit}`)} low={item.low} />}
+      pending={item.pending}
+      onPress={onPress}
+    />
+  );
+}
+
+/** One card for the varieties of one box. It shows their total; tapping it lists each variety in a sheet. */
+function GroupCard({ entry, index, onOpen }: { entry: Entry; index: number; onOpen: (i: Item) => void }) {
+  const t = useT();
+  const c = useColors();
+  const [open, setOpen] = useState(false);
+  const { items } = entry;
+  const low = items.filter((i) => i.low).length;
+  const oneUnit = items.every((i) => i.unit === items[0].unit);
+  return (
+    <>
+      <Row
+        index={index}
+        pics={items.flatMap(picsOf)}
+        title={entry.title}
+        sub={
+          <>
+            {t('varieties', { n: items.length })}
+            {low > 0 && <Txt v="small" style={{ color: c.low }}>{` · ${t('lowCount', { n: low })}`}</Txt>}
+          </>
+        }
+        badge={
+          // The total stays blue: which varieties are low shows in red in the line beside it and in the sheet.
+          oneUnit ? <QtyBadge qty={round3(items.reduce((sum, i) => sum + i.qty, 0))} unit={t(`u_${items[0].unit}`)} /> : <QtyBadge qty={items.length} unit={t('varietiesShort')} />
+        }
+        pending={items.some((i) => i.pending)}
+        onPress={() => setOpen(true)}
+      />
+      {open && <GroupSheet entry={entry} onClose={() => setOpen(false)} onOpen={onOpen} />}
+    </>
+  );
+}
+
+/** Every variety of a box with its stock, alert level and price. A row opens that variety's page. */
+function GroupSheet({ entry, onClose, onOpen }: { entry: Entry; onClose: () => void; onOpen: (i: Item) => void }) {
+  const t = useT();
+  const c = useColors();
+  const manager = useRole('manager');
+  const lead = entry.strip.toLowerCase();
+  // "Basic Box 250g" in Basic Box shows as "250g"; a name that does not start with the box's name stays whole.
+  const short = (name: string) => (name.toLowerCase().startsWith(lead) && name.slice(lead.length).trim()) || name;
+  return (
+    <Sheet visible onClose={onClose} title={entry.title}>
+      {entry.items.map((i) => (
+        <Pressable
+          key={i.id}
+          onPress={() => {
+            onClose();
+            onOpen(i);
+          }}
+          accessibilityRole="button"
+          style={({ pressed }) => [st.variety, { backgroundColor: c.surface, borderColor: i.low ? c.low : c.line }, pressed && { transform: [{ scale: 0.98 }] }]}
+        >
+          <Thumb uri={i.thumb_url} size={52} radius={26} />
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <Txt v="strong" numberOfLines={1}>
+              {short(i.name)}
+            </Txt>
+            <Txt v="small" c="muted" numberOfLines={1}>
+              {[i.min_qty > 0 && `${t('alertAt')} ${fmt(i.min_qty)}`, manager && i.cost != null && t('each', { n: `₹${fmt(i.cost)}` }), i.pending && t('pendingTag')]
+                .filter(Boolean)
+                .join(' · ')}
+            </Txt>
+          </View>
+          <QtyBadge qty={i.qty} unit={t(`u_${i.unit}`)} low={i.low} />
+          <Icon name="chevron-right" size={22} color={c.muted} />
+        </Pressable>
+      ))}
+    </Sheet>
+  );
+}
+
+/** The stock as a solid tile, number over unit so it stays narrow: blue, or red when it is at or below the alert level. */
+function QtyBadge({ qty, unit, low }: { qty: number; unit: string; low?: boolean }) {
+  const c = useColors();
+  const Num = low ? PulseTxt : Txt;
+  return (
+    <View style={[st.badge, { backgroundColor: low ? c.low : c.accent }]}>
+      <Num style={st.badgeNum} numberOfLines={1}>
+        {fmt(qty)}
+      </Num>
+      <Txt style={st.badgeUnit} numberOfLines={1}>
+        {unit}
+      </Txt>
+    </View>
+  );
+}
+
+/** One photo at a time, the next every 1.5 s. Holds still with one photo, or when the phone asks for less motion. */
+function Slideshow({ pics, size, onPress }: { pics: Pic[]; size: number; onPress: (shown: Pic) => void }) {
+  const t = useT();
+  const c = useColors();
+  const key = pics.map((p) => p.thumb).join('|');
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    const all = key ? key.split('|') : [];
+    if (all.length < 2) return;
+    let live = true;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    Image.prefetch(all).catch(() => {}); // the next photo is ready when its turn comes
+    void AccessibilityInfo.isReduceMotionEnabled().then((still) => {
+      if (live && !still) timer = setInterval(() => setN((k) => k + 1), 1500);
+    });
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [key]);
+  const at = pics.length ? n % pics.length : 0;
+  // A round photo in a thin ring, so a white product shot still has an edge on the card.
+  if (!pics.length)
+    return (
+      <View style={[st.ring, { borderColor: c.line }]}>
+        <Thumb uri={null} size={size} radius={size / 2} />
+      </View>
+    );
+  return (
+    <Pressable onPress={() => onPress(pics[at])} accessibilityRole="imagebutton" accessibilityLabel={t('photos')} hitSlop={4} style={[st.ring, { borderColor: c.line }]}>
+      <Thumb uri={pics[at].thumb} size={size} radius={size / 2} crossfade />
+    </Pressable>
+  );
+}
+
+/** The photo that was tapped, full screen; tap it or the × to close. */
+function PhotoViewer({ pic, onClose }: { pic: Pic; onClose: () => void }) {
+  const t = useT();
+  return (
+    <Modal visible transparent animationType="fade" onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
+      <View style={st.viewer}>
+        <Pressable onPress={onClose} style={{ flex: 1 }}>
+          <Image source={pic.url} placeholder={{ uri: pic.thumb }} style={{ flex: 1 }} contentFit="contain" />
+        </Pressable>
+        <Pressable onPress={onClose} style={st.viewerClose} accessibilityRole="button" accessibilityLabel={t('close')} hitSlop={10}>
+          <Icon name="close" size={26} color="#FFFFFF" />
+        </Pressable>
+      </View>
+    </Modal>
   );
 }
 
@@ -196,8 +464,18 @@ function Fab({ label, onPress }: { label: string; onPress: () => void }) {
 
 const st = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 12 },
-  qtyBox: { flexDirection: 'row', alignItems: 'flex-end', gap: 4 },
-  qty: { fontSize: 24, lineHeight: 30, fontFamily: font.bold },
+  ring: { padding: 2, borderWidth: 1.5, borderRadius: 999 },
+  back: { flexDirection: 'row', alignItems: 'center', gap: 6, marginLeft: -6, paddingTop: 4 },
+  lowRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 14, borderWidth: 1.5 },
+  tile: { flex: 1, alignItems: 'center', gap: 6, paddingVertical: 16, paddingHorizontal: 10 },
+  tileIcon: { width: 76, height: 76, borderRadius: 38, alignItems: 'center', justifyContent: 'center' },
+  tileName: { textAlign: 'center' },
+  badge: { minWidth: 62, alignItems: 'center', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 16 },
+  badgeNum: { fontSize: 18, lineHeight: 22, fontFamily: font.bold, color: '#FFFFFF' },
+  badgeUnit: { fontSize: 11, lineHeight: 14, fontFamily: font.medium, color: 'rgba(255,255,255,0.85)' },
+  variety: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 10, borderRadius: 18, borderWidth: 1.5 },
+  viewer: { flex: 1, backgroundColor: 'rgba(0,0,0,0.94)' },
+  viewerClose: { position: 'absolute', top: 44, right: 16, width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.16)', alignItems: 'center', justifyContent: 'center' },
   fabAt: { position: 'absolute', right: 20, bottom: 20 },
   fab: { width: 60, height: 60, borderRadius: 30, alignItems: 'center', justifyContent: 'center' },
 });

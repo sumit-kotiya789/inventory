@@ -27,8 +27,9 @@ function reports_summary(): never
         'qty' => num($r['qty']),
         'min_qty' => num($r['min_qty']),
         'thumb_url' => public_url($r['thumb']),
-    ], q('SELECT id, name, type, color, size, qty, min_qty, thumb FROM items i
-        WHERE active = 1 AND ' . LOW_SQL . ' ORDER BY qty / min_qty, name LIMIT 50')->fetchAll());
+    ], q('SELECT i.id, i.name, i.type, i.color, i.size, i.qty, i.min_qty, p.thumb_path AS thumb FROM items i
+        LEFT JOIN item_photos p ON p.item_id = i.id AND p.is_primary = 1
+        WHERE i.active = 1 AND ' . LOW_SQL . ' ORDER BY i.qty / i.min_qty, i.name LIMIT 50')->fetchAll());
 
     $today = local_day_start_utc((new DateTimeImmutable('now', shop_tz()))->format('Y-m-d'));
     $d = q('SELECT COUNT(*) AS entries,
@@ -72,11 +73,12 @@ function reports_export(): never
 
     if ($what === 'items') {
         $fields = setting_fields(); // one extra column per custom category
-        $head = array_merge(['id', 'name', 'kind', 'type', 'color', 'size', 'sku', 'unit', 'qty', 'min_qty', 'cost', 'value', 'active', 'created_at (IST)'], array_column($fields, 'name'));
+        $paths = category_paths();
+        $head = array_merge(['id', 'name', 'kind', 'type', 'color', 'size', 'category', 'capacity_ml', 'sku', 'unit', 'qty', 'min_qty', 'cost', 'value', 'active', 'created_at (IST)'], array_column($fields, 'name'));
         $rows = q('SELECT * FROM items ORDER BY name, id')->fetchAll();
-        $map = function ($r) use ($fields) {
+        $map = function ($r) use ($fields, $paths) {
             $extra = (array)extra_out($r['extra'] ?? null);
-            return array_merge([$r['id'], $r['name'], $r['kind'], $r['type'], $r['color'], $r['size'], $r['sku'], $r['unit'],
+            return array_merge([$r['id'], $r['name'], $r['kind'], $r['type'], $r['color'], $r['size'], $paths[$r['category_id']] ?? '', $r['capacity_ml'], $r['sku'], $r['unit'],
                 num($r['qty']), num($r['min_qty']), $r['cost'], round((float)$r['qty'] * (float)$r['cost'], 2), $r['active'], local_time($r['created_at'])],
                 array_map(fn($f) => $extra[$f['id']] ?? '', $fields));
         };
@@ -132,6 +134,7 @@ function meta_get(): never
         'kinds' => setting_list('kinds'),
         'sizes' => setting_list('sizes'),
         'fields' => setting_fields(),
+        'categories' => categories_all(), // the tree, also at GET /categories
         'logos' => logos_out(),
         'units' => UNITS,
         'roles' => array_keys(ROLE_RANK),

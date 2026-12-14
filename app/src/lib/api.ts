@@ -3,14 +3,31 @@ import { fetch } from 'expo/fetch';
 export const API_URL = (process.env.EXPO_PUBLIC_API_URL ?? 'http://10.0.2.2:8765/api').replace(/\/+$/, '');
 
 export type Role = 'owner' | 'manager' | 'staff';
-export type Unit = 'pcs' | 'kg' | 'g' | 'ltr';
+export type Unit = 'pcs' | 'kg' | 'g' | 'ltr' | 'ml' | 'bundle';
 export type Reason = 'purchase' | 'return' | 'sale' | 'damage' | 'gift' | 'adjust' | 'opening';
 
 export type User = { id: number; name: string; phone: string; role: Role; active: boolean; created_at: string | null };
 
+/** Primary first, then in the order the manager set. pending: a local file waiting to upload. */
+export type Photo = { id: number; url: string; thumb_url: string; is_primary: boolean; pending?: boolean };
+
+/** One node of the category tree. Items sit in leaves. */
+export type Category = {
+  id: number;
+  parent_id: number | null;
+  name_en: string;
+  name_hi: string | null;
+  default_unit: Unit;
+  sort_order: number;
+  is_active: boolean;
+  item_count: number;
+};
+
 export type Item = {
   id: number;
   name: string;
+  category_id?: number | null;
+  capacity_ml?: string | null; // containers: "250" or "500-750"
   kind: string | null;
   type: string | null;
   color: string | null;
@@ -21,8 +38,9 @@ export type Item = {
   qty: number;
   min_qty: number;
   low: boolean;
-  photo_url: string | null;
+  photo_url: string | null; // the primary photo
   thumb_url: string | null;
+  photos?: Photo[];
   active: boolean;
   created_at: string;
   updated_at: string;
@@ -65,6 +83,7 @@ export type Meta = {
   kinds: string[];
   sizes: string[];
   fields?: { id: string; name: string; options: string[] }[]; // the owner's own categories
+  categories?: Category[]; // the category tree, flat, in display order
   logos?: Record<string, Record<string, string>>; // list key (kinds, types, colors, sizes, field:<id>) -> option -> logo URL
   units: Unit[];
   roles: Role[];

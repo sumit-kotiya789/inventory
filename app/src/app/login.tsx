@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { Animated, Easing, KeyboardAvoidingView, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Banner, Btn, Chip, Field, LogoCoin, Rise, Txt } from '../components/ui';
+import { Banner, Btn, BusyVeil, Chip, Field, LogoCoin, Rise, Txt } from '../components/ui';
 import { API_URL } from '../lib/api';
 import { login } from '../lib/auth';
 import { errorText, useT } from '../lib/i18n';
@@ -128,6 +128,7 @@ export default function Login() {
           {t('server')}: {API_URL}
         </Txt>
       </ScrollView>
+      <BusyVeil visible={busy} label={t('pleaseWait')} />
     </KeyboardAvoidingView>
   );
 }

@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
-import { Avatar, Badge, Banner, Btn, Card, Chip, Empty, Field, IconBtn, Screen, Sheet, Skeleton, Txt, Wrap } from '../components/ui';
+import { Avatar, Badge, Banner, Btn, BusyVeil, Card, Chip, Empty, Field, IconBtn, Screen, Sheet, Skeleton, Txt, Wrap } from '../components/ui';
 import { api, type Role, type User } from '../lib/api';
 import { queryClient, refreshMe, useRole, useSession } from '../lib/auth';
 import { errorText, useT } from '../lib/i18n';
@@ -115,6 +115,7 @@ function UserSheet({ user, onClose }: { user: User | null; onClose: () => void }
             onPress={() => run({ active: !user.active })}
           />
       )}
+      <BusyVeil visible={busy} label={t('saving')} />
     </Sheet>
   );
 }

@@ -462,10 +462,12 @@ export function Banner({ text, icon = 'cloud-off-outline', onPress }: { text: st
 }
 
 /** Square photo well on the sunken colour: the whole photo, never cropped. */
-export function Thumb({ uri, size, radius: r }: { uri?: string | null; size: number | '100%'; radius?: number }) {
+/** `crossfade`: a new uri fades in over the old photo instead of starting from blank (slideshows). */
+export function Thumb({ uri, size, radius: r, crossfade }: { uri?: string | null; size: number | '100%'; radius?: number; crossfade?: boolean }) {
   const c = useColors();
   const rr = r ?? (typeof size === 'number' ? Math.round(size * 0.28) : radius.lg);
-  const box = { width: size, height: size === '100%' ? undefined : size, aspectRatio: size === '100%' ? 1 : undefined, borderRadius: rr, backgroundColor: c.surface2 };
+  // A photo sits on white (most product shots have a white background), so wide and tall photos make the same even tile.
+  const box = { width: size, height: size === '100%' ? undefined : size, aspectRatio: size === '100%' ? 1 : undefined, borderRadius: rr, backgroundColor: uri ? '#FFFFFF' : c.surface2 };
   if (!uri)
     return (
       <View style={[box, s.center]}>
@@ -474,7 +476,7 @@ export function Thumb({ uri, size, radius: r }: { uri?: string | null; size: num
     );
   return (
     <View style={[box, { overflow: 'hidden' }]}>
-      <Image source={uri} style={StyleSheet.absoluteFill} contentFit="contain" transition={200} cachePolicy="memory-disk" recyclingKey={uri} />
+      <Image source={uri} style={StyleSheet.absoluteFill} contentFit="contain" transition={crossfade ? 300 : 200} cachePolicy="memory-disk" recyclingKey={crossfade ? undefined : uri} />
     </View>
   );
 }
@@ -666,6 +668,41 @@ export function LoadingVeil({ label, children }: { label?: string; children: Rea
   );
 }
 
+/**
+ * The brand spinner on a card over the dimmed screen while a tap's work runs (saving, uploading, signing in).
+ * It waits 250 ms first, so quick actions do not flash it, and it blocks a second tap while it shows.
+ */
+export function BusyVeil({ visible, label }: { visible: boolean; label?: string }) {
+  const c = useColors();
+  const [late, setLate] = useState(false);
+  const [a] = useState(() => new Animated.Value(0));
+  useEffect(() => {
+    if (!visible) return;
+    const timer = setTimeout(() => setLate(true), 250);
+    return () => {
+      clearTimeout(timer);
+      setLate(false);
+    };
+  }, [visible]);
+  const shown = visible && late;
+  useEffect(() => {
+    if (!shown) return;
+    a.setValue(0);
+    Animated.spring(a, { toValue: 1, damping: 14, stiffness: 180, ...native }).start();
+  }, [shown, a]);
+  return (
+    <Modal visible={shown} transparent animationType="fade" statusBarTranslucent onRequestClose={() => undefined}>
+      <View style={[s.center, { flex: 1, backgroundColor: 'rgba(28,25,23,0.3)' }]}>
+        <Animated.View
+          style={[s.veilCard, { backgroundColor: c.surface }, lift, { opacity: a, transform: [{ scale: a.interpolate({ inputRange: [0, 1], outputRange: [0.85, 1] }) }] }]}
+        >
+          <Spinner label={label} />
+        </Animated.View>
+      </View>
+    </Modal>
+  );
+}
+
 /** Full-screen loading state: the brand spinner. */
 export function Loading({ label }: { label?: string }) {
   const c = useColors();
@@ -802,13 +839,14 @@ const s = StyleSheet.create({
   chipDot: { width: 14, height: 14, borderRadius: 7, borderWidth: 1 },
   chipLogo: { width: 22, height: 22, borderRadius: 6 },
   chips: { gap: 8, paddingHorizontal: 20, paddingTop: 2, paddingBottom: 12 },
+  veilCard: { minWidth: 168, paddingVertical: 26, paddingHorizontal: 30, borderRadius: 28, alignItems: 'center' },
   seg: { flexDirection: 'row', padding: 4, borderRadius: radius.md },
   segPill: { position: 'absolute', top: 4, left: 4, height: 40, borderRadius: radius.sm },
   segBtn: { flex: 1, height: 40, alignItems: 'center', justifyContent: 'center' },
   segText: { fontSize: 13, fontFamily: font.semibold },
   fieldLabel: { fontSize: 13, lineHeight: 18, fontFamily: font.regular },
   inputBox: { minHeight: 52, borderRadius: radius.md, borderWidth: 1.5, paddingHorizontal: 15, flexDirection: 'row', alignItems: 'center', gap: 10 },
-  input: { flex: 1, alignSelf: 'stretch', fontSize: 15, fontFamily: font.regular, paddingVertical: 12 },
+  input: { flex: 1, minWidth: 0, alignSelf: 'stretch', fontSize: 15, fontFamily: font.regular, paddingVertical: 12 },
   errRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   errText: { fontSize: 12, lineHeight: 16, fontFamily: font.regular },
   badge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: radius.xs, alignSelf: 'flex-start' },

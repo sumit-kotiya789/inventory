@@ -45,6 +45,11 @@ CREATE TABLE IF NOT EXISTS item_ops (
   created_at TEXT NOT NULL
 );
 `);
+try {
+  db.execSync('ALTER TABLE item_ops ADD COLUMN photos TEXT'); // multi-photo (2026-12-14)
+} catch {
+  // already added
+}
 
 type Status = 'pending' | 'rejected';
 export type QueueError = { code: string; message: string; details?: Record<string, unknown> };
@@ -60,17 +65,25 @@ export type MoveRow = {
   status: Status;
   error: string | null;
 };
-/** item_id null = create; payload is the JSON body; photo is a local file to upload afterwards. */
+/** item_id null = create; payload is the JSON body; photos (JSON QueuedPhoto[]) are local files to upload afterwards. */
 export type OpRow = {
   id: number;
   client_uuid: string;
   item_id: number | null;
   payload: string;
-  photo: string | null;
+  photo: string | null; // one local file, from app versions before multi-photo
+  photos: string | null;
   status: Status;
   error: string | null;
   created_at: string;
 };
+
+/** A photo waiting to upload. The uuid makes a resend after a lost reply harmless. */
+export type QueuedPhoto = { uuid: string; uri: string };
+export const queuedPhotos = (o: Pick<OpRow, 'client_uuid' | 'photo' | 'photos'>): QueuedPhoto[] => [
+  ...(o.photo ? [{ uuid: o.client_uuid, uri: o.photo }] : []),
+  ...(o.photos ? (JSON.parse(o.photos) as QueuedPhoto[]) : []),
+];
 
 export const useQueue = create<{ moves: MoveRow[]; ops: OpRow[] }>(() => ({ moves: [], ops: [] }));
 export const useNet = create<{ online: boolean }>(() => ({ online: true }));
@@ -124,13 +137,18 @@ async function pushOps(out: Outcome): Promise<boolean> {
         await api<Item>(`/items/${id}`, { method: 'PUT', body: payload });
         db.runSync("UPDATE item_ops SET payload = '{}' WHERE id = ?", op.id);
       }
-      if (op.photo) {
+      let left = queuedPhotos(op);
+      for (const p of queuedPhotos(op)) {
         const form = new FormData();
-        form.append('photo', new File(op.photo) as unknown as Blob);
-        await api<Item>(`/items/${id}/photo`, { form, timeout: 60000 });
+        form.append('photo', new File(p.uri) as unknown as Blob);
+        form.append('client_uuid', p.uuid);
+        await api<Item>(`/items/${id}/photos`, { form, timeout: 60000 });
+        // Uploaded: a retry from here on only sends the rest.
+        left = left.filter((x) => x.uuid !== p.uuid);
+        db.runSync('UPDATE item_ops SET photo = NULL, photos = ? WHERE id = ?', JSON.stringify(left), op.id);
+        removeFile(p.uri);
       }
       db.runSync('DELETE FROM item_ops WHERE id = ?', op.id);
-      removeFile(op.photo);
       out.ops.set(op.client_uuid, { id });
     } catch (e) {
       if (isOffline(e) || (e instanceof ApiError && (e.status === 401 || e.status >= 500))) return false; // try later
@@ -229,23 +247,23 @@ export async function recordMove(m: NewMove): Promise<'synced' | 'queued'> {
   return 'synced';
 }
 
-/** Create (itemId null) or update an item, optionally with a new local photo. */
-export async function saveItem(itemId: number | null, payload: Record<string, unknown>, photoUri: string | null) {
-  let photo: string | null = null;
-  if (photoUri) {
+/** Create (itemId null) or update an item, and/or add local photos to it. Photos upload after the item exists. */
+export async function saveItem(itemId: number | null, payload: Record<string, unknown>, photoUris: string[]) {
+  const photos: QueuedPhoto[] = [];
+  for (const uri of photoUris) {
     // Keep the picture somewhere the OS will not clean up while it waits to upload.
     const dest = new File(Paths.document, `pending-${Crypto.randomUUID()}.jpg`);
-    await new File(photoUri).copy(dest);
-    photo = dest.uri;
+    await new File(uri).copy(dest);
+    photos.push({ uuid: Crypto.randomUUID(), uri: dest.uri });
   }
   const client_uuid = Crypto.randomUUID();
   db.runSync(
-    'INSERT INTO item_ops (user_id, client_uuid, item_id, payload, photo, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    'INSERT INTO item_ops (user_id, client_uuid, item_id, payload, photos, created_at) VALUES (?, ?, ?, ?, ?, ?)',
     uid(),
     client_uuid,
     itemId,
     JSON.stringify(payload),
-    photo,
+    JSON.stringify(photos),
     now(),
   );
   reloadQueue();
@@ -253,7 +271,7 @@ export async function saveItem(itemId: number | null, payload: Record<string, un
   if (!r) return { status: 'queued' as const };
   if (r.error) {
     db.runSync('DELETE FROM item_ops WHERE client_uuid = ?', client_uuid);
-    removeFile(photo);
+    photos.forEach((p) => removeFile(p.uri));
     reloadQueue();
     throw r.error;
   }
@@ -267,7 +285,8 @@ export function retryIssue(table: 'moves' | 'item_ops', id: number) {
 }
 
 export function discardIssue(table: 'moves' | 'item_ops', id: number) {
-  if (table === 'item_ops') removeFile(db.getFirstSync<{ photo: string | null }>('SELECT photo FROM item_ops WHERE id = ?', id)?.photo ?? null);
+  const op = table === 'item_ops' ? db.getFirstSync<OpRow>('SELECT * FROM item_ops WHERE id = ?', id) : null;
+  if (op) queuedPhotos(op).forEach((p) => removeFile(p.uri));
   db.runSync(`DELETE FROM ${table} WHERE id = ?`, id);
   reloadQueue();
 }
