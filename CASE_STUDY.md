@@ -8,7 +8,7 @@
 | **Product** | Namami Stock (code name in the repo: "Box Stock") |
 | **What it tracks** | Sweet boxes and hampers first, plus raw material, sweets and dishes |
 | **Parts** | Android app · web admin panel · PHP + MySQL REST API |
-| **Status** | Live. The API and admin panel run on Hostinger. Android APK v1.0.7 (build 8) |
+| **Status** | Live. The API and admin panel run on Hostinger. Android APK v1.0.8 (build 9) |
 | **Built** | December 2026 |
 | **Code** | [github.com/sumit-kotiya789/inventory](https://github.com/sumit-kotiya789/inventory) (branch `main`) |
 
