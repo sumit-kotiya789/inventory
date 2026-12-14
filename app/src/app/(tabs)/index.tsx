@@ -1,12 +1,12 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Image } from 'expo-image';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { AccessibilityInfo, Animated, BackHandler, Easing, FlatList, Modal, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { AccessibilityInfo, Animated, BackHandler, Easing, FlatList, LayoutAnimation, Modal, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 
-import { Banner, Card, Empty, Field, fmt, Icon, IconBtn, LoadingVeil, PulseTxt, Refresh, Rise, Screen, Sheet, Skeleton, Thumb, Txt } from '../../components/ui';
+import { Banner, Card, Empty, Field, fmt, Icon, IconBtn, type IconName, LoadingVeil, PulseTxt, Refresh, Rise, Screen, Skeleton, Thumb, Txt } from '../../components/ui';
 import type { Item } from '../../lib/api';
 import { useRole } from '../../lib/auth';
-import { catName, groupOf, rootOf, round3, useCategoryPaths, useMeta, useStockItems } from '../../lib/data';
+import { cardOf, catIcon, catName, rootOf, round3, useCategoryPaths, useMeta, useStockItems } from '../../lib/data';
 import { errorText, useT } from '../../lib/i18n';
 import { usePrefs } from '../../lib/prefs';
 import { useNet, usePendingCount } from '../../lib/sync';
@@ -83,17 +83,19 @@ export default function StockList() {
     });
   }, [items, q, pick, paths, rootOfItem]);
 
-  // Sizes of one box share a card. Cards and sizes follow the category tree; items with no category come last.
+  // Varieties of one box share a card (see cardOf). Cards and varieties follow the category tree, then capacity (100 ml before 500 ml);
+  // items with no category come last.
   const entries = useMemo(() => {
     const byKey = new Map<string, Entry>();
+    const ml = (i: Item) => parseFloat(i.capacity_ml ?? '') || 0;
     for (const i of shown) {
-      const g = groupOf(cats, i.category_id);
+      const g = cardOf(cats, i.category_id);
       const key = g ? `c${g.id}` : `i${i.id}`;
       let e = byKey.get(key);
       if (!e) byKey.set(key, (e = { key, title: g ? catName(g, lang) : i.name, strip: g?.name_en ?? '', items: [] }));
       e.items.push(i);
     }
-    for (const e of byKey.values()) e.items.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+    for (const e of byKey.values()) e.items.sort((a, b) => rank(a) - rank(b) || ml(a) - ml(b) || a.name.localeCompare(b.name));
     return [...byKey.values()].sort((a, b) => rank(a.items[0]) - rank(b.items[0]));
   }, [shown, cats, lang, rank]);
 
@@ -156,7 +158,9 @@ export default function StockList() {
             ) : undefined
           }
           ListEmptyComponent={<Empty icon="package-variant" text={t('noItems')} />}
-          renderItem={({ item: x, index }) => <CategoryTile tile={x} index={index} width={(width - 52) / 2} onPress={() => setPick(x.key)} />}
+          renderItem={({ item: x, index }) => (
+            <CategoryTile tile={x} index={index} width={(width - 52) / 2} icon={typeof x.key === 'number' ? catIcon(cats, x.key) : undefined} onPress={() => setPick(x.key)} />
+          )}
         />
       ) : (
         <FlatList
@@ -170,9 +174,14 @@ export default function StockList() {
           ListEmptyComponent={
             items.length ? <Empty icon="magnify-close" title={t('noMatchTitle')} text={t('tryOther')} /> : <Empty icon="package-variant" text={t('noItems')} />
           }
-          renderItem={({ item: e, index }) =>
-            e.items.length > 1 ? <GroupCard entry={e} index={index} onOpen={open} /> : <ItemRow item={e.items[0]} index={index} sub={sub(e.items[0])} onPress={() => open(e.items[0])} />
-          }
+          renderItem={({ item: e, index }) => {
+            const icon = catIcon(cats, e.items[0].category_id);
+            return e.items.length > 1 ? (
+              <GroupCard entry={e} index={index} icon={icon} onOpen={open} />
+            ) : (
+              <ItemRow item={e.items[0]} index={index} icon={icon} sub={sub(e.items[0])} onPress={() => open(e.items[0])} />
+            );
+          }}
         />
       )}
 
@@ -209,7 +218,7 @@ function LoadingRows({ label }: { label: string }) {
 }
 
 /** A home tile: a photo from the category in a ring, its name, how many items, and how many are low. */
-function CategoryTile({ tile, index, width, onPress }: { tile: Tile; index: number; width: number; onPress: () => void }) {
+function CategoryTile({ tile, index, width, icon, onPress }: { tile: Tile; index: number; width: number; icon?: IconName; onPress: () => void }) {
   const t = useT();
   const c = useColors();
   const low = tile.items.filter((i) => i.low).length;
@@ -222,7 +231,7 @@ function CategoryTile({ tile, index, width, onPress }: { tile: Tile; index: numb
               <Icon name="view-grid-outline" size={34} color={c.accent} />
             </View>
           ) : (
-            <Thumb uri={tile.items.find((i) => i.thumb_url)?.thumb_url} size={76} radius={38} />
+            <Thumb uri={tile.items.find((i) => i.thumb_url)?.thumb_url} size={76} radius={38} icon={icon} />
           )}
         </View>
         <Txt v="strong" numberOfLines={2} style={st.tileName}>
@@ -239,18 +248,24 @@ function CategoryTile({ tile, index, width, onPress }: { tile: Tile; index: numb
 
 type Pic = { thumb: string; url: string };
 const NO_CATS: never[] = [];
+/** A size at the end of a category name: 250g, 0.5kg, 1 किलो. */
+const SIZE = /\s*\d+(\.\d+)?\s*(kg|gm?|ml|ltr|किलो|ग्राम)(?=\s|$)/gi;
+/** Ribbon colours, one per kind on a card: the card's own kind first (blue), then gold, violet, teal. */
+const RIBBON = ['#1D4ED8', '#B7791F', '#7C3AED', '#0F766E'];
+/** Size ribbons (250g, 50 ml) are all one red. */
+const SIZE_RED = '#C81E1E';
 /** An item's photos, main one first: the small copy for the card, the full one for the viewer. */
 const picsOf = (i: Item): Pic[] =>
   i.photos?.length ? i.photos.map((p) => ({ thumb: p.thumb_url, url: p.url })) : i.thumb_url ? [{ thumb: i.thumb_url, url: i.photo_url ?? i.thumb_url }] : [];
 
-/** Every card is one height: photo, name, one line under it, and the stock as a badge. Tap the photo to see it full screen. */
-function Row({ index, pics, title, sub, badge, pending, onPress }: { index: number; pics: Pic[]; title: string; sub: ReactNode; badge: ReactNode; pending?: boolean; onPress: () => void }) {
+/** Every card is one height: one still photo, name, one line under it, and the stock as a badge. Tap the photo to see it full screen. */
+function Row({ index, pics, icon, title, sub, badge, pending, onPress }: { index: number; pics: Pic[]; icon: IconName; title: string; sub: ReactNode; badge: ReactNode; pending?: boolean; onPress: () => void }) {
   const c = useColors();
   const [view, setView] = useState<Pic | null>(null);
   return (
     <Rise i={index}>
       <Card onPress={onPress} style={st.row}>
-        <Slideshow pics={pics} size={58} onPress={setView} />
+        <Slideshow pics={pics.slice(0, 1)} size={58} icon={icon} onPress={setView} />
         <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
             <Txt v="strong" numberOfLines={1} style={{ flexShrink: 1 }}>
@@ -269,12 +284,13 @@ function Row({ index, pics, title, sub, badge, pending, onPress }: { index: numb
   );
 }
 
-function ItemRow({ item, index, sub, onPress }: { item: Item; index: number; sub: string; onPress: () => void }) {
+function ItemRow({ item, index, icon, sub, onPress }: { item: Item; index: number; icon: IconName; sub: string; onPress: () => void }) {
   const t = useT();
   return (
     <Row
       index={index}
       pics={picsOf(item)}
+      icon={icon}
       title={item.name}
       sub={[item.type, item.color, item.size].filter(Boolean).join(' · ') || sub}
       badge={<QtyBadge qty={item.qty} unit={t(`u_${item.unit}`)} low={item.low} />}
@@ -284,19 +300,24 @@ function ItemRow({ item, index, sub, onPress }: { item: Item; index: number; sub
   );
 }
 
-/** One card for the varieties of one box. It shows their total; tapping it lists each variety in a sheet. */
-function GroupCard({ entry, index, onOpen }: { entry: Entry; index: number; onOpen: (i: Item) => void }) {
+/** One card for the varieties of one box, with their total. Tapping it slides a grid of the varieties open under it. */
+function GroupCard({ entry, index, icon, onOpen }: { entry: Entry; index: number; icon: IconName; onOpen: (i: Item) => void }) {
   const t = useT();
   const c = useColors();
   const [open, setOpen] = useState(false);
   const { items } = entry;
   const low = items.filter((i) => i.low).length;
   const oneUnit = items.every((i) => i.unit === items[0].unit);
+  const toggle = () => {
+    LayoutAnimation.configureNext(LayoutAnimation.create(220, 'easeInEaseOut', 'opacity'));
+    setOpen((o) => !o);
+  };
   return (
-    <>
+    <View>
       <Row
         index={index}
         pics={items.flatMap(picsOf)}
+        icon={icon}
         title={entry.title}
         sub={
           <>
@@ -305,53 +326,87 @@ function GroupCard({ entry, index, onOpen }: { entry: Entry; index: number; onOp
           </>
         }
         badge={
-          // The total stays blue: which varieties are low shows in red in the line beside it and in the sheet.
-          oneUnit ? <QtyBadge qty={round3(items.reduce((sum, i) => sum + i.qty, 0))} unit={t(`u_${items[0].unit}`)} /> : <QtyBadge qty={items.length} unit={t('varietiesShort')} />
+          <>
+            {/* The total stays blue: which varieties are low shows in red in the line beside it and in the grid. */}
+            {oneUnit ? <QtyBadge qty={round3(items.reduce((sum, i) => sum + i.qty, 0))} unit={t(`u_${items[0].unit}`)} /> : <QtyBadge qty={items.length} unit={t('varietiesShort')} />}
+            <Icon name={open ? 'chevron-up' : 'chevron-down'} size={22} color={c.muted} style={{ marginLeft: -6 }} />
+          </>
         }
         pending={items.some((i) => i.pending)}
-        onPress={() => setOpen(true)}
+        onPress={toggle}
       />
-      {open && <GroupSheet entry={entry} onClose={() => setOpen(false)} onOpen={onOpen} />}
-    </>
+      {open && <VarietyGrid entry={entry} icon={icon} onOpen={onOpen} />}
+    </View>
   );
 }
 
-/** Every variety of a box with its stock, alert level and price. A row opens that variety's page. */
-function GroupSheet({ entry, onClose, onOpen }: { entry: Entry; onClose: () => void; onOpen: (i: Item) => void }) {
+/** Every variety of a box, three to a row: its photos in turn every 1.5 s, short name, stock (red when low). A tile opens that variety's page. */
+function VarietyGrid({ entry, icon, onOpen }: { entry: Entry; icon: IconName; onOpen: (i: Item) => void }) {
   const t = useT();
   const c = useColors();
-  const manager = useRole('manager');
+  const cats = useMeta().data?.categories ?? NO_CATS;
+  const lang = usePrefs((s) => s.lang);
+  const { width } = useWindowDimensions();
+  const w = Math.floor((width - 40 - 2 * 10) / 3); // screen padding 20 each side, two 10 gaps
   const lead = entry.strip.toLowerCase();
   // "Basic Box 250g" in Basic Box shows as "250g"; a name that does not start with the box's name stays whole.
   const short = (name: string) => (name.toLowerCase().startsWith(lead) && name.slice(lead.length).trim()) || name;
+  // Corner ribbon: what tells the varieties apart. Their kind when the card holds several, else their size (in red).
+  // On a card of sub-categories both come from the variety's category: "Kajukatli 1kg" is kind Kajukatli, size 1kg
+  // ("250g" alone is the card's first word, Basic). On a card that is the item's own category: the kind its name holds
+  // when the category names several ("HR & LSBT Box": "HR Box Red" -> HR), and its capacity as the size (50 ml).
+  const leafOf = (i: Item) => cats.find((x) => x.id === i.category_id);
+  const own = (i: Item) => entry.key === `c${i.category_id}`;
+  const kind = (i: Item) => {
+    const leaf = leafOf(i);
+    if (!leaf) return '';
+    if (!own(i)) return catName(leaf, lang).replace(SIZE, '').trim() || entry.title.split(' ')[0];
+    const parts = leaf.name_en.split(/\s*[&/]\s*/).map((p) => p.split(' ')[0]);
+    const words = i.name.toLowerCase().split(/[^a-z0-9]+/);
+    return (parts.length > 1 && parts.find((p) => words.includes(p.toLowerCase()))) || '';
+  };
+  const size = (i: Item) => {
+    const leaf = leafOf(i);
+    if (!leaf) return '';
+    if (!own(i)) return catName(leaf, lang).match(SIZE)?.[0].trim() ?? '';
+    return i.capacity_ml ? `${i.capacity_ml} ml` : '';
+  };
+  // A set of tags is used only when every variety has one and they are not all the same.
+  const tagsBy = (f: (i: Item) => string) => {
+    const l = entry.items.map(f);
+    return l.every(Boolean) && new Set(l).size > 1 ? l : null;
+  };
+  const kinds = tagsBy(kind);
+  const tags = kinds ?? tagsBy(size);
+  const tagColor = (tag: string) => (kinds ? RIBBON[[...new Set(kinds)].indexOf(tag) % RIBBON.length] : SIZE_RED);
   return (
-    <Sheet visible onClose={onClose} title={entry.title}>
-      {entry.items.map((i) => (
+    <View style={st.grid}>
+      {entry.items.map((i, n) => (
         <Pressable
           key={i.id}
-          onPress={() => {
-            onClose();
-            onOpen(i);
-          }}
+          onPress={() => onOpen(i)}
           accessibilityRole="button"
-          style={({ pressed }) => [st.variety, { backgroundColor: c.surface, borderColor: i.low ? c.low : c.line }, pressed && { transform: [{ scale: 0.98 }] }]}
+          accessibilityLabel={i.name}
+          style={({ pressed }) => [st.vtile, { width: w, overflow: 'hidden', backgroundColor: c.surface, borderColor: i.low ? c.low : c.line }, pressed && { transform: [{ scale: 0.96 }] }]}
         >
-          <Thumb uri={i.thumb_url} size={52} radius={26} />
-          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-            <Txt v="strong" numberOfLines={1}>
-              {short(i.name)}
-            </Txt>
-            <Txt v="small" c="muted" numberOfLines={1}>
-              {[i.min_qty > 0 && `${t('alertAt')} ${fmt(i.min_qty)}`, manager && i.cost != null && t('each', { n: `₹${fmt(i.cost)}` }), i.pending && t('pendingTag')]
-                .filter(Boolean)
-                .join(' · ')}
-            </Txt>
-          </View>
-          <QtyBadge qty={i.qty} unit={t(`u_${i.unit}`)} low={i.low} />
-          <Icon name="chevron-right" size={22} color={c.muted} />
+          <Slideshow pics={picsOf(i)} size={w - 34} icon={icon} />
+          <Txt v="label" numberOfLines={2} style={{ textAlign: 'center' }}>
+            {short(i.name)}
+          </Txt>
+          <Txt v="small" numberOfLines={1} style={{ fontFamily: font.bold, color: i.low ? c.low : c.accent }}>
+            {`${fmt(i.qty)} ${t(`u_${i.unit}`)}`}
+          </Txt>
+          {i.pending && <Icon name="cloud-upload-outline" size={16} color={c.muted} style={st.vpending} />}
+          {tags && (
+            <View pointerEvents="none" style={[st.ribbon, { backgroundColor: tagColor(tags[n]) }]}>
+              <Txt style={st.ribbonText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>
+                {tags[n]}
+              </Txt>
+            </View>
+          )}
         </Pressable>
       ))}
-    </Sheet>
+    </View>
   );
 }
 
@@ -371,8 +426,8 @@ function QtyBadge({ qty, unit, low }: { qty: number; unit: string; low?: boolean
   );
 }
 
-/** One photo at a time, the next every 1.5 s. Holds still with one photo, or when the phone asks for less motion. */
-function Slideshow({ pics, size, onPress }: { pics: Pic[]; size: number; onPress: (shown: Pic) => void }) {
+/** One photo at a time, the next every 1.5 s. Holds still with one photo, or when the phone asks for less motion. `onPress`: the photo is its own button. */
+function Slideshow({ pics, size, icon, onPress }: { pics: Pic[]; size: number; icon: IconName; onPress?: (shown: Pic) => void }) {
   const t = useT();
   const c = useColors();
   const key = pics.map((p) => p.thumb).join('|');
@@ -393,10 +448,10 @@ function Slideshow({ pics, size, onPress }: { pics: Pic[]; size: number; onPress
   }, [key]);
   const at = pics.length ? n % pics.length : 0;
   // A round photo in a thin ring, so a white product shot still has an edge on the card.
-  if (!pics.length)
+  if (!pics.length || !onPress)
     return (
       <View style={[st.ring, { borderColor: c.line }]}>
-        <Thumb uri={null} size={size} radius={size / 2} />
+        <Thumb uri={pics[at]?.thumb} size={size} radius={size / 2} icon={icon} crossfade />
       </View>
     );
   return (
@@ -473,7 +528,11 @@ const st = StyleSheet.create({
   badge: { minWidth: 62, alignItems: 'center', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 16 },
   badgeNum: { fontSize: 18, lineHeight: 22, fontFamily: font.bold, color: '#FFFFFF' },
   badgeUnit: { fontSize: 11, lineHeight: 14, fontFamily: font.medium, color: 'rgba(255,255,255,0.85)' },
-  variety: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 10, borderRadius: 18, borderWidth: 1.5 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 10 },
+  vtile: { alignItems: 'center', gap: 4, padding: 10, borderRadius: 18, borderWidth: 1.5 },
+  vpending: { position: 'absolute', top: 6, right: 6 },
+  ribbon: { position: 'absolute', top: 14, left: -30, width: 104, paddingVertical: 2, alignItems: 'center', transform: [{ rotate: '-45deg' }] },
+  ribbonText: { maxWidth: 66, fontSize: 10, lineHeight: 13, fontFamily: font.bold, color: '#FFFFFF' }, // ~66 dp of the ribbon shows inside the tile
   viewer: { flex: 1, backgroundColor: 'rgba(0,0,0,0.94)' },
   viewerClose: { position: 'absolute', top: 44, right: 16, width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.16)', alignItems: 'center', justifyContent: 'center' },
   fabAt: { position: 'absolute', right: 20, bottom: 20 },

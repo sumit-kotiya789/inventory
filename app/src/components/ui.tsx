@@ -462,8 +462,8 @@ export function Banner({ text, icon = 'cloud-off-outline', onPress }: { text: st
 }
 
 /** Square photo well on the sunken colour: the whole photo, never cropped. */
-/** `crossfade`: a new uri fades in over the old photo instead of starting from blank (slideshows). */
-export function Thumb({ uri, size, radius: r, crossfade }: { uri?: string | null; size: number | '100%'; radius?: number; crossfade?: boolean }) {
+/** `crossfade`: a new uri fades in over the old photo instead of starting from blank (slideshows). `icon`: shown when there is no photo. */
+export function Thumb({ uri, size, radius: r, crossfade, icon = 'package-variant' }: { uri?: string | null; size: number | '100%'; radius?: number; crossfade?: boolean; icon?: IconName }) {
   const c = useColors();
   const rr = r ?? (typeof size === 'number' ? Math.round(size * 0.28) : radius.lg);
   // A photo sits on white (most product shots have a white background), so wide and tall photos make the same even tile.
@@ -471,7 +471,7 @@ export function Thumb({ uri, size, radius: r, crossfade }: { uri?: string | null
   if (!uri)
     return (
       <View style={[box, s.center]}>
-        <Icon name="package-variant" size={typeof size === 'number' ? size * 0.42 : 72} color={c.muted} style={{ opacity: 0.3 }} />
+        <Icon name={icon} size={typeof size === 'number' ? size * 0.46 : 72} color={c.accent} style={{ opacity: 0.6 }} />
       </View>
     );
   return (

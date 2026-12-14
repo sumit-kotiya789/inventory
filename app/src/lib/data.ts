@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
+import type { IconName } from '../components/ui';
 import { api, isOffline, type Category, type Item, type Meta, type Page, type Photo, type Summary } from './api';
 import { queryClient } from './auth';
 import { readJson, usePrefs, writeJson, type Lang } from './prefs';
@@ -137,7 +138,7 @@ export function useCategoryPaths() {
 }
 
 /**
- * The stock-list card an item sits in: its category's parent when that parent holds only last-level categories
+ * The category whose name leads a new item's name: its category's parent when that parent holds only last-level categories
  * (Basic Box › 250g, 500g…), else the category itself (HR & LSBT Box sits beside Basic Box under Mithai Box).
  */
 export function groupOf(cats: Category[], id: number | null | undefined): Category | undefined {
@@ -146,6 +147,21 @@ export function groupOf(cats: Category[], id: number | null | undefined): Catego
   if (!parent) return leaf;
   const sizesOnly = cats.every((c) => c.parent_id !== parent.id || !cats.some((k) => k.parent_id === c.id));
   return sizesOnly ? parent : leaf;
+}
+
+/**
+ * The stock-list card an item sits on: the category just under its top-level one (Mithai Box › Basic Box for 250g,
+ * Thali Trays › 3-wali), looking through a level that is the only one under its parent
+ * (Containers › Rasmalai / Liquid Containers › Rect gives Rect). Undefined for an item right in a top-level
+ * category (Ribbons, Raw Materials): each of those is a card of its own.
+ */
+export function cardOf(cats: Category[], id: number | null | undefined): Category | undefined {
+  const chain: Category[] = []; // the item's category first, its top-level category last
+  for (let c = cats.find((x) => x.id === id); c && chain.length < 10; c = cats.find((x) => x.id === c!.parent_id)) chain.push(c);
+  const kids = (c: Category) => cats.filter((x) => x.parent_id === c.id && x.is_active).length;
+  let k = chain.length - 2;
+  while (k > 0 && kids(chain[k + 1]) === 1) k--;
+  return chain[k];
 }
 
 /** A name to start a new item with: "Basic Box 250g" for a size, the category's own name when it already shares a word with its card ("Dry Fruit Jars"). */
@@ -169,6 +185,22 @@ export function rootOf(cats: Category[], id: number | null | undefined): Categor
 export function wantsCapacity(cats: Category[], id: number | null | undefined): boolean {
   const c = rootOf(cats, id);
   return !!c && /container|jar/i.test(c.name_en);
+}
+
+/** The icon shown in place of a photo, picked by the top-level category's name (first match wins). */
+const CAT_ICONS: [RegExp, IconName][] = [
+  [/hamper|gift/i, 'basket-outline'],
+  [/box/i, 'gift-outline'],
+  [/container/i, 'cup-outline'],
+  [/ribbon/i, 'ribbon'],
+  [/thali|tray/i, 'silverware-variant'],
+  [/bag/i, 'shopping-outline'],
+  [/jar/i, 'cookie-outline'],
+  [/raw|material/i, 'sack'],
+];
+export function catIcon(cats: Category[], id: number | null | undefined): IconName {
+  const name = rootOf(cats, id)?.name_en ?? '';
+  return CAT_ICONS.find(([re]) => re.test(name))?.[1] ?? 'package-variant';
 }
 
 export function useMeta() {

@@ -679,7 +679,7 @@ async function historyTable() {
 
 // ---------- category tree (manager+) ----------
 /** The tree depth-first, siblings in their order: [{c, depth, path, open (it and its parents are on), leaf (no active sub-categories)}]. */
-// The stock-list card an item sits in: its category's parent when that parent holds only last-level categories
+// The category whose name leads a new item's name: its category's parent when that parent holds only last-level categories
 // (Basic Box › 250g, 500g…), else the category itself. Same rule as the app (app/src/lib/data.ts groupOf).
 function groupOf(id) {
   const cats = meta.categories ?? [];
