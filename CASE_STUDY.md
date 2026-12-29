@@ -8,7 +8,7 @@
 | **Product** | Namami Stock (code name in the repo: "Box Stock") |
 | **What it tracks** | Sweet boxes and hampers first, plus raw material, sweets and dishes |
 | **Parts** | Android app · web admin panel · PHP + MySQL REST API |
-| **Status** | Live. The API and admin panel run on Hostinger. Android APK v1.0.8 (build 9) |
+| **Status** | Live. The API and admin panel run on Hostinger. Android APK v1.0.9 (build 10) |
 | **Built** | December 2026 |
 | **Code** | [github.com/sumit-kotiya789/inventory](https://github.com/sumit-kotiya789/inventory) (branch `main`) |
 
@@ -176,12 +176,14 @@ erDiagram
 
 | Screen | What it does |
 |---|---|
+| **Showcase** (everyone, first screen) | The shop's boxes for customers, no login: favourites, fancy boxes and hampers up front, basic boxes under "More in the shop". Search, box page with photos and price, WhatsApp and Call buttons. Tapping a box shows its photo large with the count in stock. Never shows cost |
 | **Login** | Phone number + 4–6 digit PIN. Shop-front photo and the 3D logo coin. The session survives app restarts |
 | **Stock** | Grid of photo tiles. Search by name, size or colour. Filter by type, colour or "Low". LOW badge on items at or under their alert level. Offline banner and a "waiting to sync" count. A + button (manager and owner) opens New item |
 | **Item** | Big photo, current quantity, alert level. **IN / OUT / Count** buttons. Recent entries for this item. Edit (manager and owner) |
 | **New / Edit item** | Photo from camera or gallery. Name, Kind, Type, Colour, Size and any owner-made category, picked as logo tiles. Unit, low-stock alert, cost per unit, opening stock |
 | **History** | Entries for Today, Yesterday, 7 days or All time. Managers and the owner see everyone's entries and can filter by person. Staff see only their own. Entries still waiting to sync show as "Pending" |
 | **Dashboard** (manager and owner) | Pieces in stock, item count, low-stock count, stock value in ₹, today's in/out. Breakdown by item or category with bars. "Running low" list. Today's entries |
+| **Admin** (manager and owner) | What customers see and in what order, shop details, category tree, option lists and logos, removed items, users and CSV export (owner) |
 | **More** | Language (Hindi / English), Change PIN, Users (owner), Sync now, Sync issues, Log out, version |
 | **Users** (owner) | Add a user, change role, block or unblock, reset PIN |
 | **Sync issues** | Entries the server refused, with the reason (for example, stock ran out on another phone). Retry or discard each one |
@@ -212,7 +214,7 @@ For the owner and managers. Staff are sent back to the phone app.
 | Dashboard | | ✓ | ✓ |
 | Physical count (adjust) | | ✓ | ✓ |
 | Add, edit and remove items and photos | | ✓ | ✓ |
-| Manage categories and logos (admin panel) | | ✓ | ✓ |
+| Manage the showcase (app), categories and logos (app and admin panel) | | ✓ | ✓ |
 | CSV export | | | ✓ |
 | Users: add, change role, block, reset PIN | | | ✓ |
 
@@ -321,7 +323,7 @@ The **admin panel still uses the earlier Teal + Coral colours** (`#0F5C70` teal 
 
 ## 9. API summary
 
-All responses are JSON: `{"ok":true,"data":…}` or `{"ok":false,"error":{"code","message","details?"}}`. Every route except health and login needs `Authorization: Bearer <token>`.
+All responses are JSON: `{"ok":true,"data":…}` or `{"ok":false,"error":{"code","message","details?"}}`. Every route except health, login and `GET /showcase` needs `Authorization: Bearer <token>`.
 
 | Group | Routes |
 |---|---|
@@ -331,6 +333,7 @@ All responses are JSON: `{"ok":true,"data":…}` or `{"ok":false,"error":{"code"
 | Reports | `GET /reports/summary` (manager+), `GET /reports/export.csv` (owner) |
 | Users | `GET/POST /users`, `PUT/DELETE /users/{id}` (owner) |
 | Categories | `GET/PUT /meta`, `POST /meta/rename`, `POST/DELETE /meta/logo` |
+| Showcase | `GET /showcase` (public), `PUT /showcase` (manager+) |
 | Health | `GET /health` |
 
 The full reference, with parameters and who can call what, is in [README.md](README.md#4-api-reference).
@@ -350,7 +353,7 @@ The full reference, with parameters and who can call what, is in [README.md](REA
 
 - Built with EAS Build into an APK and installed directly on the shop's phones (no Play Store).
 - The API address is baked in at build time (`app/eas.json`, `production` profile).
-- `android.versionCode` is raised for every APK so phones install it as an update. Current: v1.0.5, build 6.
+- `android.versionCode` is raised for every APK so phones install it as an update. Current: v1.0.9, build 10.
 
 **Development workflow:** UI changes are reviewed live in the browser (Expo web) and on a phone with Expo Go, with no APK builds in between. One APK is built only when the client approves the UI.
 
@@ -360,7 +363,7 @@ A VPS setup (nginx + php-fpm + MySQL) is also documented in the README.
 
 ## 11. Testing and quality
 
-- **API:** `api/tests/smoke.sh` runs 112 end-to-end checks against a real database. It covers login and rate limiting, roles, cost hiding, the sign rules for each reason, no negative stock, duplicate `client_uuid`, sync batches, photo validation and resizing, option logos, reports, CSV and the last-owner guard. All 112 pass.
+- **API:** `api/tests/smoke.sh` runs 213 end-to-end checks against a real database. It covers login and rate limiting, roles, cost hiding, the sign rules for each reason, no negative stock, duplicate `client_uuid`, sync batches, photo validation and resizing, option logos, reports, CSV and the last-owner guard. All pass.
 - **App:** TypeScript (`tsc --noEmit`) and lint are clean. `expo-doctor` passes 20/20. The Android bundle builds.
 - **Checked by hand in the Android emulator:** login and session restore; the stock grid with search and filters; a three-tap OUT; an IN made offline that synced by itself on reconnect and kept its offline time; dashboard and history; a new item with a camera photo; staff login with owner-only parts hidden.
 - **Not tested yet:** the Users, Sync issues and Change PIN screens tapped through on a device (only through the API test); true concurrent writes from many phones (row locks and the `qty >= 0` constraint are there for that case).

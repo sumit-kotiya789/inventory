@@ -25,6 +25,9 @@ const light = {
   okBg: '#2E8B57',
   shadow: '#123540',
   scrim: 'rgba(18,53,64,0.45)',
+  // Gold of the logo coin, for small details of the customer showcase: on the canvas, and on ink.
+  gold: '#8F6212',
+  goldOnInk: '#E9C98A',
   // Kraft faces of the 3D mithai box (brand objects only).
   g1: '#F3EADC',
   g2: '#E2D3BC',
@@ -49,6 +52,7 @@ export const font = {
   medium: 'Poppins_500Medium',
   semibold: 'Poppins_600SemiBold',
   bold: 'Poppins_700Bold',
+  display: 'TiroDevanagariHindi_400Regular', // headlines of the customer showcase; has Latin and Devanagari
 };
 
 export const radius = { xs: 6, sm: 12, md: 16, lg: 20, xl: 28 };

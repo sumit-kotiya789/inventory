@@ -8,7 +8,7 @@ import { readJson, usePrefs, writeJson, type Lang } from './prefs';
 import { queuedPhotos, useQueue, type MoveRow, type OpRow } from './sync';
 
 /** Load from the API and keep a copy; offline, hand back the copy. */
-async function withCache<T>(key: string, load: () => Promise<T>): Promise<T> {
+export async function withCache<T>(key: string, load: () => Promise<T>): Promise<T> {
   try {
     const v = await load();
     writeJson(key, v);
@@ -121,9 +121,10 @@ export function useItem(id: number) {
 export function putItem(it: Item) {
   const list = queryClient.setQueryData<Item[]>(['items'], (items) => items?.map((i) => (i.id === it.id ? it : i)));
   if (list) writeJson('cache:items', list);
+  void queryClient.invalidateQueries({ queryKey: ['showcase'] });
 }
 
-export const catName = (c: Category, lang: Lang) => (lang === 'hi' && c.name_hi) || c.name_en;
+export const catName = (c: Pick<Category, 'name_en' | 'name_hi'>, lang: Lang) => (lang === 'hi' && c.name_hi) || c.name_en;
 
 /** Category id -> "Mithai Box › Basic Box › 500g", in the app's language. */
 export function useCategoryPaths() {
@@ -211,6 +212,13 @@ export function useMeta() {
     initialDataUpdatedAt: 0,
     staleTime: 5 * 60_000,
   });
+}
+
+/** Keep the server's fresh copy of the lists after an admin change. The showcase uses category names, so it reloads too. */
+export function putMeta(m: Meta) {
+  queryClient.setQueryData(['meta'], m);
+  writeJson('cache:meta', m);
+  void queryClient.invalidateQueries({ queryKey: ['showcase'] });
 }
 
 export function useSummary(enabled: boolean) {

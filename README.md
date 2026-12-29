@@ -1,6 +1,6 @@
 # Box Stock
 
-Inventory app for a mithai shop. Staff find a box by its photo and record stock **in** or **out** in three taps. The app works offline and syncs when the network returns.
+Inventory app for a mithai shop. Staff find a box by its photo and record stock **in** or **out** in three taps. The app works offline and syncs when the network returns. The same app opens on a customer showcase of the shop's boxes; staff log in from there to reach the stock and, for managers, the admin panel.
 
 - `api/` is a PHP 8.1+ and MySQL REST API. It has no framework: one `index.php` entry, PDO prepared statements, and JWT auth.
 - `app/` is a React Native app built with Expo SDK 58, TypeScript and expo-router. It targets Android first. It has Hindi and English text and one light theme, Clay, in Teal + Coral colours.
@@ -37,7 +37,7 @@ Leave `PUBLIC_URL` empty in development: photo links are then built from the hos
 - Port 8080 is often taken by Apache, which is why 8765 is used.
 - Use `0.0.0.0` (not `127.0.0.1`) when a real phone on Wi-Fi needs to reach the API.
 
-**Smoke test** (bash, curl and php; 112 checks; safe to rerun on a dev database):
+**Smoke test** (bash, curl and php; 213 checks; safe to rerun on a dev database):
 
 ```bash
 BASE=http://127.0.0.1:8765/api OWNER_PHONE=9999999999 OWNER_PIN=1234 bash api/tests/smoke.sh
@@ -155,6 +155,19 @@ The app's URL is the subdomain root too (`app/eas.json` → `production`). Check
 
 `deploy/` contains the production JWT secret and the owner's PIN hash. Keep it private.
 
+### Customer showcase and the Admin tab (in the app)
+
+The app opens on the showcase (`/`), with no login. The button at its top right leads to the staff login, or to the stock when already logged in. Logging out returns to it.
+
+- **What customers see:** only the categories the shop put on show. *Front* sections have their boxes on the first page; *more* sections are one line each under "More in the shop". Out of the box: Fancy Box, Gift Hamper, HR & LSBT Box, File Box and Thali Trays on the front; Basic Box and Jars under more; raw materials, containers, bags and the rest not at all.
+- **Count in stock:** the popup shows it ("In stock now: 120 pcs"), so `GET /showcase` sends `qty` and `unit` to anyone.
+- **What they never see:** cost, alert levels, or items that are switched off.
+- **Per item** (item form, step 5): show or hide, shop favourite (the big row at the top), price, and a line about it. Without a price none is shown. Without a photo a drawing in the item's colour stands in, marked as one.
+- **Tap a box:** its photo grows out of the card into a popup: swipe through the photos, pinch or double tap to zoom, price, count in stock, WhatsApp and Call, and *See details* for the full page. The ×, a tap outside or the phone's back button closes it (`app/src/components/peek.tsx`).
+- **White margins:** the showcase shows a copy of each photo with its even white border cut away, so the box fills the card. The API makes that copy once, on first use (`card_photo` in `api/src/showcase.php`), sends it as `photos[].card {url, ratio}`, and deletes it with the photo. The photo itself is never changed, and one that does not stand on white stays whole.
+- **WhatsApp and Call buttons** show only when a number is saved in Admin, Customer showcase.
+- **Admin tab** (manager and owner): the showcase settings, the category tree, option lists and logos, removed items (bring back), users and CSV export (owner). The showcase settings are only here, not in the web panel.
+
 ### Web admin panel
 
 Open `https://inventory.forestsafarisindia.com/admin/` (locally `http://127.0.0.1:8765/api/admin/`) and log in with an owner or manager phone and PIN. Staff are sent back to the phone app.
@@ -208,12 +221,14 @@ Plain `http://` API URLs only work because `app.config.ts` turns on Android clea
 
 ## 4. API reference
 
-All responses are JSON, `{"ok":true,"data":...}` or `{"ok":false,"error":{"code","message","details?"}}`. Send `Authorization: Bearer <token>` on every route except health and login. Times are ISO-8601 UTC. Date filters (`from`, `to`) are shop-local dates (`APP_TZ`, default Asia/Kolkata).
+All responses are JSON, `{"ok":true,"data":...}` or `{"ok":false,"error":{"code","message","details?"}}`. Send `Authorization: Bearer <token>` on every route except health, login and `GET /showcase`. Times are ISO-8601 UTC. Date filters (`from`, `to`) are shop-local dates (`APP_TZ`, default Asia/Kolkata).
 
 | Method | Path | Who | Notes |
 |---|---|---|---|
 | GET | `/health` | anyone | DB check |
 | POST | `/auth/login` | anyone | `{phone, pin}` → `{token, user}`. 5 wrong tries per 15 min, then 429 |
+| GET | `/showcase` | anyone | What customers see: `shop {headline, whatsapp, phone, address}`, `sections [{category_id, place: front/more}]`, `categories`, `items` (with `available`, `qty` and `unit`; never cost; `photos[].card {url, ratio}` is the photo without its white margin) |
+| PUT | `/showcase` | manager+ | Any of `sections, headline, whatsapp, phone, address`; keys not sent stay. Answers like `GET` |
 | GET | `/auth/me` | any user | Current user |
 | PUT | `/auth/pin` | any user | `{old_pin, new_pin}` → new token (old tokens stop working) |
 | GET | `/items` | any user | `q, type, color, kind, low=1, active=1/0/all (manager+), page, per_page≤500`. `cost` only for manager+ |
@@ -246,7 +261,7 @@ All responses are JSON, `{"ok":true,"data":...}` or `{"ok":false,"error":{"code"
 
 Items carry `extra: {fieldId: value}` for your own categories. On `POST`/`PUT /items` it replaces all of them, and values for unknown ids are dropped.
 
-Items also carry `category_id` (an active last-level category, or null: 422 `category_not_leaf` otherwise), `capacity_ml` (`"250"` or a range `"500-750"`), and `photos: [{id, url, thumb_url, is_primary}]`, main photo first. `photo_url` and `thumb_url` are the main photo's. Units: `pcs, kg, g, ltr, ml, bundle`. A new item without `unit` takes its category's `default_unit`, else `pcs`.
+Items also carry `category_id` (an active last-level category, or null: 422 `category_not_leaf` otherwise), `capacity_ml` (`"250"` or a range `"500-750"`), and `photos: [{id, url, thumb_url, is_primary}]`, main photo first. `photo_url` and `thumb_url` are the main photo's. For the showcase: `showcase` (default true), `featured`, `price`, `about` (one line, up to 500 characters). Units: `pcs, kg, g, ltr, ml, bundle`. A new item without `unit` takes its category's `default_unit`, else `pcs`.
 
 **Stock reasons**
 
@@ -265,6 +280,7 @@ Stock can never go below zero: the API checks with a row lock, and the database 
 
 | | Staff | Manager | Owner |
 |---|:-:|:-:|:-:|
+| See the customer showcase (no login needed) | ✓ | ✓ | ✓ |
 | See stock list, photos, quantities | ✓ | ✓ | ✓ |
 | Stock in/out (purchase, return, sale, damage, gift) | ✓ | ✓ | ✓ |
 | Own history | ✓ | ✓ | ✓ |
@@ -273,7 +289,8 @@ Stock can never go below zero: the API checks with a row lock, and the database 
 | Dashboard tab | | ✓ | ✓ |
 | Physical count (adjust) | | ✓ | ✓ |
 | Add, edit and remove items, photos | | ✓ | ✓ |
-| CSV export (API) | | | ✓ |
+| Admin tab: showcase, categories, option lists, removed items | | ✓ | ✓ |
+| CSV export | | | ✓ |
 | Users: add, role, block, reset PIN | | | ✓ |
 
 The server enforces every rule. The app only hides what a role cannot use.
@@ -315,7 +332,7 @@ The server enforces every rule. The app only hides what a role cannot use.
 
 ## 8. What was tested
 
-- **API:** `tests/smoke.sh`, 192/192 passing against MariaDB 10.4 (XAMPP) on PHP 8.x, on a database upgraded with the migrations and on a fresh one from `schema.sql`. It covers auth and rate limiting, roles, cost hiding, sign rules, no negative stock, duplicate `client_uuid`, sync batches, photo validation and resizing, up to 7 photos with exactly one main photo, option logos, the category tree, unit defaults, hamper stock changed by hand only, reports, CSV and the last-owner guard.
+- **API:** `tests/smoke.sh`, 213/213 passing against MariaDB 10.4 (XAMPP) on PHP 8.x, on a database upgraded with the migrations and on a fresh one from `schema.sql`. It covers auth and rate limiting, roles, cost hiding, sign rules, no negative stock, duplicate `client_uuid`, sync batches, photo validation and resizing, up to 7 photos with exactly one main photo, option logos, the category tree, unit defaults, hamper stock changed by hand only, reports, CSV and the last-owner guard.
 - **App:**
   - `tsc --noEmit` and `expo lint` are clean.
   - `expo-doctor` passes 20/20.

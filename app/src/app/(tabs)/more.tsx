@@ -29,6 +29,7 @@ export default function More() {
     ]);
 
   const rows: { icon: IconName; label: string; onPress: () => void; right?: ReactNode }[] = [
+    { icon: 'storefront-outline', label: t('showcase'), onPress: () => router.dismissTo('/') },
     {
       icon: 'cloud-sync-outline',
       label: t('syncIssues'),

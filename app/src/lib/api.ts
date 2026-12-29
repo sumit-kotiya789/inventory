@@ -45,7 +45,40 @@ export type Item = {
   created_at: string;
   updated_at: string;
   cost?: number | null; // only sent to manager+
+  // Customer showcase. Missing in a list saved by an older app version.
+  showcase?: boolean; // false: never shown to customers
+  featured?: boolean;
+  price?: number | null; // selling price customers see
+  about?: string | null;
   pending?: boolean; // local: created offline, not on the server yet
+};
+
+/** The public showcase (GET /showcase, no login): no cost or alert levels. */
+export type ShowItem = {
+  id: number;
+  section_id: number;
+  category_id: number;
+  name: string;
+  type: string | null;
+  color: string | null;
+  size: string | null;
+  capacity_ml: string | null;
+  price: number | null;
+  about: string | null;
+  featured: boolean;
+  available: boolean;
+  qty?: number; // in stock now; missing in an answer saved by an older version
+  unit?: Unit;
+  /** card: the photo without its white margin; ratio = width / height. */
+  photos: { url: string; thumb_url: string; card?: { url: string; ratio: number } | null }[];
+};
+export type Place = 'front' | 'more';
+export type Shop = { headline: string | null; whatsapp: string | null; phone: string | null; address: string | null };
+export type Showcase = {
+  shop: Shop;
+  sections: { category_id: number; place: Place }[]; // in the owner's order
+  categories: Pick<Category, 'id' | 'name_en' | 'name_hi'>[];
+  items: ShowItem[]; // featured first, then those with a photo
 };
 
 export type Movement = {
@@ -105,6 +138,7 @@ export const isOffline = (e: unknown) => e instanceof ApiError && e.status === 0
 let token: string | null = null;
 let onSessionEnd: () => void = () => {};
 export const setToken = (t: string | null) => void (token = t);
+export const authHeaders = (): Record<string, string> => (token ? { Authorization: `Bearer ${token}` } : {});
 export const setOnSessionEnd = (fn: () => void) => void (onSessionEnd = fn);
 
 type Opts = { method?: string; body?: unknown; form?: FormData; timeout?: number };
@@ -112,8 +146,7 @@ type Opts = { method?: string; body?: unknown; form?: FormData; timeout?: number
 export async function api<T>(path: string, opts: Opts = {}): Promise<T> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), opts.timeout ?? 15000);
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  if (token) headers.Authorization = `Bearer ${token}`;
+  const headers: Record<string, string> = { Accept: 'application/json', ...authHeaders() };
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
   let status = 0;
   let json: any = null;

@@ -23,6 +23,7 @@ require __DIR__ . '/src/items.php';
 require __DIR__ . '/src/categories.php';
 require __DIR__ . '/src/stock.php';
 require __DIR__ . '/src/reports.php';
+require __DIR__ . '/src/showcase.php';
 
 load_env(__DIR__ . '/.env');
 
@@ -89,6 +90,8 @@ const ROUTES = [
     ['POST', '#^/meta/rename$#', 'meta_rename'],
     ['POST', '#^/meta/logo$#', 'meta_logo'],
     ['DELETE', '#^/meta/logo$#', 'meta_logo_delete'],
+    ['GET', '#^/showcase$#', 'showcase_get'], // public: no login
+    ['PUT', '#^/showcase$#', 'showcase_update'],
 ];
 
 try {

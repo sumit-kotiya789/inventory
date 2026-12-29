@@ -1,12 +1,15 @@
 import { Image } from 'expo-image';
+import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Animated, Easing, KeyboardAvoidingView, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { RoundBtn } from '../components/showcase';
 import { Banner, Btn, BusyVeil, Chip, Field, LogoCoin, Rise, Txt } from '../components/ui';
 import { API_URL } from '../lib/api';
-import { login } from '../lib/auth';
+import { login, useSession } from '../lib/auth';
 import { errorText, useT } from '../lib/i18n';
+import { goBack } from '../lib/nav';
 import { setLang, usePrefs } from '../lib/prefs';
 import { useColors } from '../lib/theme';
 
@@ -62,6 +65,13 @@ export default function Login() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  // Signed in: the stock takes this screen's place, so Back leads to the showcase.
+  const router = useRouter();
+  const loggedIn = useSession((s) => !!s.token);
+  useEffect(() => {
+    if (loggedIn) router.replace('/stock');
+  }, [loggedIn, router]);
+
   const ok = /^\+?\d{10,15}$/.test(phone.trim()) && /^\d{4,6}$/.test(pin);
 
   async function submit() {
@@ -84,6 +94,8 @@ export default function Login() {
           <Image source={SHOP} style={StyleSheet.absoluteFill} contentFit="cover" contentPosition="top" />
           <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(18,53,64,0.28)' }]} />
           <View style={[st.langRow, { paddingTop: insets.top + 12 }]}>
+            <RoundBtn icon="arrow-left" label={t('back')} onPress={goBack} />
+            <View style={{ flex: 1 }} />
             <Chip label="English" selected={lang === 'en'} onPress={() => setLang('en')} />
             <Chip label="हिंदी" selected={lang === 'hi'} onPress={() => setLang('hi')} />
           </View>
@@ -135,7 +147,7 @@ export default function Login() {
 
 const st = StyleSheet.create({
   wrap: { flexGrow: 1, paddingHorizontal: 20 },
-  langRow: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8, paddingHorizontal: 16 },
+  langRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16 },
   // Photo bleeds past the screen padding to the edges.
   photo: { marginHorizontal: -20, borderBottomLeftRadius: 28, borderBottomRightRadius: 28, overflow: 'hidden' },
   coinRing: {

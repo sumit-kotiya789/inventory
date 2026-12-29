@@ -111,7 +111,12 @@ export default function StockList() {
     <Screen
       title={t('stock')}
       logo
-      right={pending > 0 && <IconBtn name="cloud-upload-outline" label={t('waiting', { n: pending })} badge={pending} onPress={() => router.push('/sync')} />}
+      right={
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          {pending > 0 && <IconBtn name="cloud-upload-outline" label={t('waiting', { n: pending })} badge={pending} onPress={() => router.push('/sync')} />}
+          <IconBtn name="storefront-outline" label={t('showcase')} onPress={() => router.dismissTo('/')} />
+        </View>
+      }
     >
       <View style={{ paddingHorizontal: 20, gap: 8, paddingBottom: 14 }}>
         {!online && <Banner text={t('offlineNote')} />}

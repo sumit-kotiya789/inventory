@@ -31,6 +31,7 @@ const refresh = () => {
   void queryClient.invalidateQueries({ queryKey: ['items'] });
   void queryClient.invalidateQueries({ queryKey: ['history'] });
   void queryClient.invalidateQueries({ queryKey: ['summary'] });
+  void queryClient.invalidateQueries({ queryKey: ['showcase'] });
 };
 
 export async function recordMove(m: NewMove): Promise<'synced' | 'queued'> {

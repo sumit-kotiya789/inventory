@@ -107,6 +107,10 @@ CREATE TABLE IF NOT EXISTS items (
   cost DECIMAL(10,2) NULL,
   qty DECIMAL(12,3) NOT NULL DEFAULT 0,
   active TINYINT(1) NOT NULL DEFAULT 1,
+  showcase TINYINT(1) NOT NULL DEFAULT 1, -- 0 = never shown to customers
+  featured TINYINT(1) NOT NULL DEFAULT 0, -- 1 = in the big row at the top of the showcase
+  price DECIMAL(10,2) NULL, -- selling price customers see; empty = not shown
+  about VARCHAR(500) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY uq_items_sku (sku),
@@ -192,3 +196,11 @@ INSERT IGNORE INTO settings (k, v) VALUES
   ('kinds', '["Box","Hamper","Raw material","Sweet","Dish"]'),
   ('sizes', '["250 g","500 g","1 kg","Small","Medium","Large"]'),
   ('fields', '[]');
+
+-- Customer showcase: starting sections, found by name (see migrations/2026-12-26-1-showcase.sql). Changed later in the app.
+INSERT IGNORE INTO settings (k, v)
+SELECT 'showcase', CONCAT('{"sections":[', GROUP_CONCAT(CONCAT('{"category_id":', id, ',"place":"', IF(name_en IN ('Basic Box', 'Jars'), 'more', 'front'), '"}')
+  ORDER BY FIELD(name_en, 'Fancy Box', 'Gift Hamper', 'HR & LSBT Box', 'File Box', 'Thali Trays', 'Basic Box', 'Jars') SEPARATOR ','), ']}')
+FROM categories
+WHERE is_active = 1 AND name_en IN ('Fancy Box', 'Gift Hamper', 'HR & LSBT Box', 'File Box', 'Thali Trays', 'Basic Box', 'Jars')
+HAVING COUNT(*) > 0;

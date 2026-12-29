@@ -41,6 +41,10 @@ function item_out(array $r, array $user, ?array $photos = null): array
             'thumb_url' => public_url($p['thumb_path']),
             'is_primary' => (bool)(int)$p['is_primary'],
         ], $photos),
+        'showcase' => (bool)(int)$r['showcase'],
+        'featured' => (bool)(int)$r['featured'],
+        'price' => $r['price'] === null ? null : (float)$r['price'], // what customers see, so not hidden from staff
+        'about' => $r['about'],
         'active' => (bool)(int)$r['active'],
         'created_at' => iso($r['created_at']),
         'updated_at' => iso($r['updated_at']),
@@ -180,6 +184,10 @@ function item_fields(array $d, bool $partial): array
     if ($has('unit')) $f['unit'] = v_enum($d, 'unit', UNITS, $partial ? 'pcs' : null); // create: null = the category's default
     if ($has('min_qty')) $f['min_qty'] = v_num($d, 'min_qty', 0, 1e9) ?? 0;
     if ($has('cost')) $f['cost'] = v_num($d, 'cost', 0, 1e8);
+    if ($has('showcase')) $f['showcase'] = (v_bool($d, 'showcase') ?? true) ? 1 : 0;
+    if ($has('featured')) $f['featured'] = v_bool($d, 'featured') ? 1 : 0;
+    if ($has('price')) $f['price'] = v_num($d, 'price', 0, 1e7);
+    if ($has('about')) $f['about'] = v_str($d, 'about', 500);
     if ($partial && array_key_exists('active', $d)) $f['active'] = v_bool($d, 'active') ? 1 : 0;
     return $f;
 }
@@ -288,11 +296,21 @@ function resize_image(GdImage $src, int $max): GdImage
     return $dst;
 }
 
+/** Where the showcase keeps its trimmed copy of a photo. The name has the shape .htaccess lets through: 32 hex characters. */
+function card_path(string $thumbPath): string
+{
+    return UPLOAD_DIR . '/' . md5("card:$thumbPath") . '.jpg';
+}
+
 function delete_upload(?string $path): void
 {
     // Only ever delete our own generated files.
     if ($path && preg_match('#^uploads/items/[a-f0-9]{32}(_t)?\.jpg$#', $path) && is_file(API_ROOT . '/' . $path)) {
         @unlink(API_ROOT . '/' . $path);
+        $card = API_ROOT . '/' . card_path($path); // the showcase's trimmed copy
+        if (is_file($card)) {
+            @unlink($card);
+        }
     }
 }
 

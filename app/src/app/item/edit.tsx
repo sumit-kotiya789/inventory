@@ -4,7 +4,7 @@ import { Fragment, useEffect, useRef, useState, type ComponentRef, type ReactNod
 import { Alert, Animated, LayoutAnimation, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Banner, Btn, BusyVeil, Card, Chip, Empty, Field, Icon, Orb, Rise, Screen, Segmented, Thumb, Txt, Wrap, type IconName } from '../../components/ui';
+import { Banner, Btn, BusyVeil, Card, Chip, Empty, Field, Icon, Orb, Rise, Screen, Segmented, Thumb, Toggle, Txt, Wrap, type IconName } from '../../components/ui';
 import type { Category, Item, Unit } from '../../lib/api';
 import { useRole } from '../../lib/auth';
 import { autoName, catName, useItem, useMeta, wantsCapacity } from '../../lib/data';
@@ -12,6 +12,7 @@ import { goBack } from '../../lib/nav';
 import { errorText, useT } from '../../lib/i18n';
 import { MAX_PHOTOS, pickPhotos } from '../../lib/photos';
 import { usePrefs } from '../../lib/prefs';
+import { useShowcase } from '../../lib/showcase';
 import { saveItem } from '../../lib/sync';
 import { font, lift, radius, swatch, useColors } from '../../lib/theme';
 
@@ -69,7 +70,12 @@ function ItemForm({ item }: { item: Item | null }) {
     min_qty: item ? String(item.min_qty || '') : '',
     cost: item?.cost != null ? String(item.cost) : '',
     opening_qty: '',
+    price: item?.price != null ? String(item.price) : '',
+    about: str(item?.about),
   });
+  const [onShow, setOnShow] = useState(item?.showcase ?? true);
+  const [featured, setFeatured] = useState(item?.featured ?? false);
+  const shelves = useShowcase().all;
   const [extra, setExtra] = useState<Record<string, string>>(item?.extra ?? {}); // the owner's own categories
   const cats = meta?.categories ?? [];
   const [picked, setPicked] = useState<number[] | null>(null); // null until the category is changed here
@@ -117,7 +123,7 @@ function ItemForm({ item }: { item: Item | null }) {
   }
 
   function payload(): Record<string, unknown> | string {
-    const nums = { min_qty: numOrNull(f.min_qty) ?? 0, cost: numOrNull(f.cost), opening_qty: numOrNull(f.opening_qty) ?? 0 };
+    const nums = { min_qty: numOrNull(f.min_qty) ?? 0, cost: numOrNull(f.cost), opening_qty: numOrNull(f.opening_qty) ?? 0, price: numOrNull(f.price) };
     if (Object.values(nums).some((n) => n !== null && (!Number.isFinite(n) || n < 0))) return t('e_generic');
     if (f.unit === 'pcs' && !Number.isInteger(nums.opening_qty)) return t('wholeOnly');
     const body: Record<string, unknown> = {
@@ -131,6 +137,10 @@ function ItemForm({ item }: { item: Item | null }) {
       unit: f.unit,
       min_qty: nums.min_qty,
       cost: nums.cost,
+      showcase: onShow,
+      featured: onShow && featured,
+      price: nums.price,
+      about: f.about.replace(/\s+/g, ' ').trim() || null, // one line: the API takes no line breaks
     };
     const ids = new Set((meta?.fields ?? []).map((x) => x.id));
     const cleanExtra = Object.fromEntries(Object.entries(extra).filter(([k, v]) => v && ids.has(k)));
@@ -140,7 +150,8 @@ function ItemForm({ item }: { item: Item | null }) {
     }
     // Edit: send only what changed.
     const changed: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(body)) if (((item as Record<string, unknown>)[k] ?? null) !== v) changed[k] = v;
+    const was: Record<string, unknown> = { ...item, showcase: item.showcase ?? true, featured: item.featured ?? false };
+    for (const [k, v] of Object.entries(body)) if ((was[k] ?? null) !== v) changed[k] = v;
     const before = Object.fromEntries(Object.entries(item.extra ?? {}).filter(([k]) => ids.has(k)));
     const same = (a: Record<string, string>, b: Record<string, string>) => Object.keys({ ...a, ...b }).every((k) => a[k] === b[k]);
     if (!same(before, cleanExtra)) changed.extra = cleanExtra;
@@ -187,7 +198,7 @@ function ItemForm({ item }: { item: Item | null }) {
           setRemoving(true);
           try {
             await saveItem(item!.id, { active: false }, []);
-            router.dismissTo('/');
+            router.dismissTo('/stock');
           } catch (e) {
             setError(errorText(e));
           } finally {
@@ -307,7 +318,31 @@ function ItemForm({ item }: { item: Item | null }) {
           {showCapacity && <Field label={t('capacity')} value={f.capacity_ml} onChangeText={set('capacity_ml')} maxLength={15} placeholder="250 / 500-750" />}
         </Step>
 
-        <Rise i={4}>
+        <Step n={5} index={4} title={t('showcase')}>
+          <Toggle
+            label={t('showToCustomers')}
+            hint={onShow && lastCat !== null && catDone && !catPath.some((id) => shelves.some((s) => s.id === id)) ? t('catNotOnShow') : undefined}
+            value={onShow}
+            onChange={(v) => {
+              glide();
+              setOnShow(v);
+            }}
+          />
+          {onShow && (
+            <>
+              <Toggle label={t('featuredField')} hint={t('featuredHint')} value={featured} onChange={setFeatured} />
+              <View style={{ gap: 4 }}>
+                <Field label={t('priceField')} value={f.price} onChangeText={set('price')} keyboardType="decimal-pad" />
+                <Txt v="small" c="muted">
+                  {t('priceHint')}
+                </Txt>
+              </View>
+              <Field label={t('aboutField')} value={f.about} onChangeText={set('about')} maxLength={500} placeholder={t('aboutExample')} multiline />
+            </>
+          )}
+        </Step>
+
+        <Rise i={5}>
           <MoreToggle
             label={t('moreDetails')}
             open={more}

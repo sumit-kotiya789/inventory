@@ -202,7 +202,10 @@ async function doSync(): Promise<Outcome> {
   // Item creates first: a new item must exist before anything else touches it.
   if (await pushOps(out)) await pushMoves(out);
   reloadQueue();
-  if (out.ops.size) void queryClient.invalidateQueries({ queryKey: ['items'] });
+  if (out.ops.size) {
+    void queryClient.invalidateQueries({ queryKey: ['items'] });
+    void queryClient.invalidateQueries({ queryKey: ['showcase'] });
+  }
   if (out.moves.size) {
     void queryClient.invalidateQueries({ queryKey: ['items'] });
     void queryClient.invalidateQueries({ queryKey: ['history'] });

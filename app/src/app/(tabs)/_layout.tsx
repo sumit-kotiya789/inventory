@@ -51,13 +51,14 @@ export default function TabsLayout() {
         tabBarBadgeStyle: { backgroundColor: c.danger, color: '#FFFFFF', fontFamily: font.semibold },
       }}
     >
-      <Tabs.Screen name="index" options={{ title: t('stock'), tabBarLabel: label(t('stock')), tabBarIcon: icon('package-variant-closed') }} />
+      <Tabs.Screen name="stock" options={{ title: t('stock'), tabBarLabel: label(t('stock')), tabBarIcon: icon('package-variant-closed') }} />
       <Tabs.Screen name="history" options={{ title: t('history'), tabBarLabel: label(t('history')), tabBarIcon: icon('history') }} />
       {/* Hidden for staff; the API also refuses /reports for them. */}
       <Tabs.Screen
         name="dashboard"
         options={{ title: t('dashboard'), tabBarLabel: label(t('dashboard')), tabBarIcon: icon('view-dashboard-outline'), href: manager ? undefined : null }}
       />
+      <Tabs.Screen name="admin" options={{ title: t('admin'), tabBarLabel: label(t('admin')), tabBarIcon: icon('shield-crown-outline'), href: manager ? undefined : null }} />
       <Tabs.Screen name="more" options={{ title: t('more'), tabBarLabel: label(t('more')), tabBarIcon: icon('dots-horizontal'), tabBarBadge: issues || undefined }} />
     </Tabs>
   );

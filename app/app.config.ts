@@ -7,14 +7,14 @@ const config: ExpoConfig = {
   name: 'Namami Stock',
   slug: 'box-stock',
   scheme: 'boxstock',
-  version: '1.0.8',
+  version: '1.0.9',
   orientation: 'portrait',
   icon: './assets/icon.png',
   userInterfaceStyle: 'light',
   ios: { supportsTablet: true, bundleIdentifier: 'com.boxstock.app' },
   android: {
     package: 'com.boxstock.app',
-    versionCode: 9, // bump on every APK sent to the shop, so Android installs it as an update
+    versionCode: 10, // bump on every APK sent to the shop, so Android installs it as an update
     adaptiveIcon: {
       backgroundColor: '#2A0509',
       foregroundImage: './assets/android-icon-foreground.png',

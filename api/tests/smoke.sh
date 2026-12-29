@@ -437,6 +437,61 @@ check "  part has only its opening entry" 1 "$(j data.total)"
 req GET "/stock/history?item_id=$HAMPER" "$MGR"
 check "  hamper: opening + in + sale" 3 "$(j data.total)"
 
+echo "== customer showcase"
+req GET /showcase
+check "public, no login 200" 200 "$CODE"
+SHOW_BEFORE="$(printf '%s' "$BODY" | $PHPN -r '$d = json_decode(stream_get_contents(STDIN), true)["data"]; echo json_encode(["sections" => $d["sections"]] + $d["shop"], JSON_UNESCAPED_UNICODE);')"
+# shown ITEM_ID -> that item in the public list as JSON, or "no"
+shown() { req GET /showcase; printf '%s' "$BODY" | $PHPN -r 'foreach (json_decode(stream_get_contents(STDIN), true)["data"]["items"] as $i) if ($i["id"] == $argv[1]) { echo json_encode($i); exit; } echo "no";' "$1"; }
+keys() { $PHPN -r 'echo implode(",", array_keys(json_decode($argv[1], true) ?: []));' "$1"; }
+req POST /categories "$MGR" "$(printf '{"name_en":"Smoke Shelf %s"}' "$R6")"
+SHELF="$(j data.id)"
+req POST /categories "$MGR" "$(printf '{"parent_id":%s,"name_en":"Leaf"}' "$SHELF")"
+SHELF_LEAF="$(j data.id)"
+req POST /items "$MGR" "$(printf '{"name":"Shelf Box","category_id":%s,"cost":40,"price":120.5,"about":"Velvet lid","featured":true,"opening_qty":3,"min_qty":5}' "$SHELF_LEAF")"
+SHELF_ITEM="$(j data.id)"
+check "item keeps price" 120.5 "$(j data.price)"
+check "  shown by default" true "$(j data.showcase)"
+check "category not on the list: not public" no "$(shown "$SHELF_ITEM")"
+req PUT /showcase "$STAFF" '{"headline":"x"}'
+check "staff cannot change it 403" 403 "$CODE"
+req PUT /showcase "" '{"headline":"x"}'
+check "no login cannot change it 401" 401 "$CODE"
+req PUT /showcase "$MGR" "$(printf '{"sections":[{"category_id":%s,"place":"front"}],"headline":"नमस्ते","whatsapp":"98765 43210"}' "$SHELF")"
+check "manager sets sections 200" 200 "$CODE"
+check "  headline kept" "नमस्ते" "$(j data.shop.headline)"
+check "  number cleaned" 9876543210 "$(j data.shop.whatsapp)"
+check "item under a listed category is public, with no cost or alert" "id,section_id,category_id,name,type,color,size,capacity_ml,price,about,featured,available,qty,unit,photos" "$(keys "$(shown "$SHELF_ITEM")")"
+# a 100x100 white picture with a dark 40x20 box in the middle: the card copy is cut to the box, the photo is not
+$PHPN -r '$raw = ""; for ($y = 0; $y < 100; $y++) { $raw .= "\0"; for ($x = 0; $x < 100; $x++) $raw .= $x >= 30 && $x < 70 && $y >= 40 && $y < 60 ? "\x20\x20\x60" : "\xff\xff\xff"; }
+  $c = fn($t, $d) => pack("N", strlen($d)) . $t . $d . pack("N", crc32($t . $d));
+  file_put_contents("php://stdout", "\x89PNG\r\n\x1a\n" . $c("IHDR", pack("NNCCCCC", 100, 100, 8, 2, 0, 0, 0)) . $c("IDAT", gzcompress($raw)) . $c("IEND", ""));' > "$TMP/margin.png"
+ITEM_KEPT="$ITEM"; ITEM="$SHELF_ITEM"
+upload "$MGR" "$TMP/margin.png" image/png
+check "photo with a white margin 200" 200 "$CODE"
+ITEM="$ITEM_KEPT"
+CARD="$(shown "$SHELF_ITEM")"
+cardf() { printf '%s' "$CARD" | $PHPN -r '$i = json_decode(stream_get_contents(STDIN), true); echo eval("return $argv[1];");' "$1"; }
+check "  with its count in stock" "3 pcs" "$(cardf '"$i[qty] $i[unit]"')"
+check "  card copy cut to the box" yes "$(cardf '($i["photos"][0]["card"]["ratio"] ?? 0) > 1.5 && $i["photos"][0]["card"]["ratio"] < 2 ? "yes" : "no"')"
+check "  card copy is served" 200 "$(curl -s -o /dev/null -w '%{http_code}' "$(cardf '$i["photos"][0]["card"]["url"]')")"
+req GET "/items/$SHELF_ITEM" "$MGR"
+req DELETE "/items/$SHELF_ITEM/photos/$(j data.photos.0.id)" "$MGR"
+check "  gone with its photo" 404 "$(curl -s -o /dev/null -w '%{http_code}' "$(cardf '$i["photos"][0]["card"]["url"]')")"
+req PUT "/items/$SHELF_ITEM" "$MGR" '{"showcase":false}'
+check "hide one item 200" 200 "$CODE"
+check "  no longer public" no "$(shown "$SHELF_ITEM")"
+req PUT "/items/$SHELF_ITEM" "$MGR" '{"showcase":true}'
+req PUT "/categories/$SHELF" "$MGR" '{"is_active":false}'
+check "category turned off: not public" no "$(shown "$SHELF_ITEM")"
+req PUT /showcase "$MGR" '{"sections":[{"category_id":999999999}]}'
+check "unknown category 422" 422 "$CODE"
+req PUT /showcase "$MGR" '{"whatsapp":"12"}'
+check "bad number 422" 422 "$CODE"
+req PUT /showcase "$MGR" "$SHOW_BEFORE"
+check "put the shop's own settings back 200" 200 "$CODE"
+req DELETE "/items/$SHELF_ITEM" "$MGR"
+
 echo "== owner safety"
 req PUT "/users/$OWNER_ID" "$OWNER" '{"role":"manager"}'
 check "demote last owner 409" 409 "$CODE"

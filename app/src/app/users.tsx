@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { Alert, StyleSheet, View } from 'react-native';
 
 import { Avatar, Badge, Banner, Btn, BusyVeil, Card, Chip, Empty, Field, IconBtn, Screen, Sheet, Skeleton, Txt, Wrap } from '../components/ui';
 import { api, type Role, type User } from '../lib/api';
@@ -67,11 +67,12 @@ function UserSheet({ user, onClose }: { user: User | null; onClose: () => void }
   const pinOk = /^\d{4,6}$/.test(pin);
   const ok = name.trim() && /^\+?\d{10,15}$/.test(phone.trim()) && (user ? !pin || pinOk : pinOk);
 
-  async function run(body: Record<string, unknown>) {
+  async function run(body: Record<string, unknown> | 'delete') {
     setBusy(true);
     setError('');
     try {
-      if (user) await api(`/users/${user.id}`, { method: 'PUT', body });
+      if (body === 'delete') await api(`/users/${user!.id}`, { method: 'DELETE' });
+      else if (user) await api(`/users/${user.id}`, { method: 'PUT', body });
       else await api('/users', { body });
       await queryClient.invalidateQueries({ queryKey: ['users'] });
       if (user?.id === me?.id) await refreshMe();
@@ -88,6 +89,12 @@ function UserSheet({ user, onClose }: { user: User | null; onClose: () => void }
     if (pin) body.pin = pin;
     return run(body);
   };
+
+  const askDelete = () =>
+    Alert.alert(t('deleteUser'), t('deleteUserConfirm', { n: user!.name }), [
+      { text: t('cancel'), style: 'cancel' },
+      { text: t('deleteUser'), style: 'destructive', onPress: () => void run('delete') },
+    ]);
 
   return (
     <Sheet visible onClose={onClose} title={user ? user.name : t('addUser')}>
@@ -115,6 +122,7 @@ function UserSheet({ user, onClose }: { user: User | null; onClose: () => void }
             onPress={() => run({ active: !user.active })}
           />
       )}
+      {user && user.id !== me?.id && <Btn label={t('deleteUser')} icon="trash-can-outline" kind="danger" disabled={busy} onPress={askDelete} />}
       <BusyVeil visible={busy} label={t('saving')} />
     </Sheet>
   );

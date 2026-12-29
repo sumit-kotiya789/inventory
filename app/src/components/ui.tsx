@@ -6,10 +6,12 @@ import {
   Easing,
   KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -425,6 +427,45 @@ export function Field({
         </Rise>
       )}
     </View>
+  );
+}
+
+/** An on/off switch with its label and a hint; the whole row is the button. */
+export function Toggle({ label, hint, value, onChange }: { label: string; hint?: string; value: boolean; onChange: (v: boolean) => void }) {
+  const c = useColors();
+  return (
+    <Pressable onPress={() => onChange(!value)} accessibilityRole="switch" accessibilityLabel={label} aria-checked={value} style={s.toggle}>
+      <View style={{ flex: 1 }}>
+        <Txt v="strong">{label}</Txt>
+        {!!hint && (
+          <Txt v="small" c="muted">
+            {hint}
+          </Txt>
+        )}
+      </View>
+      <View pointerEvents="none">
+        <Switch value={value} trackColor={{ true: c.accent, false: c.line }} thumbColor="#FFFFFF" importantForAccessibility="no" {...(Platform.OS === 'web' && { activeThumbColor: '#FFFFFF' })} />
+      </View>
+    </Pressable>
+  );
+}
+
+/** A menu row on a card: icon, label with a hint, and a chevron (or `right`). */
+export function MenuRow({ icon, label, hint, onPress, right, last }: { icon: IconName; label: string; hint?: string; onPress: () => void; right?: ReactNode; last?: boolean }) {
+  const c = useColors();
+  return (
+    <Pressable onPress={onPress} accessibilityRole="button" style={({ pressed }) => [s.menuRow, !last && { borderBottomWidth: 1, borderBottomColor: c.line }, pressed && { opacity: 0.6 }]}>
+      <Icon name={icon} size={24} color={c.accent} />
+      <View style={{ flex: 1 }}>
+        <Txt v="strong">{label}</Txt>
+        {!!hint && (
+          <Txt v="small" c="muted">
+            {hint}
+          </Txt>
+        )}
+      </View>
+      {right ?? <Icon name="chevron-right" size={20} color={c.muted} />}
+    </Pressable>
   );
 }
 
@@ -847,6 +888,8 @@ const s = StyleSheet.create({
   fieldLabel: { fontSize: 13, lineHeight: 18, fontFamily: font.regular },
   inputBox: { minHeight: 52, borderRadius: radius.md, borderWidth: 1.5, paddingHorizontal: 15, flexDirection: 'row', alignItems: 'center', gap: 10 },
   input: { flex: 1, minWidth: 0, alignSelf: 'stretch', fontSize: 15, fontFamily: font.regular, paddingVertical: 12 },
+  toggle: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 48 },
+  menuRow: { flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 66, paddingVertical: 10 },
   errRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   errText: { fontSize: 12, lineHeight: 16, fontFamily: font.regular },
   badge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: radius.xs, alignSelf: 'flex-start' },
